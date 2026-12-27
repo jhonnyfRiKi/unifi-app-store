@@ -41,7 +41,7 @@ def schedule():
     components=D/'current/components'
     if components.is_file() and not components.is_symlink():
         ids=components.read_text().strip().split('+')
-        if {'adguard','tailscale','both'}.intersection(ids):
+        if {'adguard','headscale','both'}.intersection(ids):
             jobs['apps']='last-update.json'
     now=time.time()
     delays={job:remaining(now,last(name)) for job,name in jobs.items()}
@@ -79,13 +79,14 @@ from dataclasses import dataclass
 C=D/'current'
 RETIRED_FILES={'tsdns.py','tsdns.service'}
 sys.path.insert(0,str(Path(__file__).resolve().parent/'ui'))
-from compat import PLATFORMS,check_binary,REGISTRY,APP_TEMPLATES,NETWORK_APPS,sha256_file as sha
+from compat import HS,PLATFORMS,check_binary,REGISTRY,APP_TEMPLATES,NETWORK_APPS,sha256_file as sha
 AGH_API='https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest'
-TS_BASE='https://pkgs.tailscale.com/stable/'
+HS_REPO='juanfont/headscale'
+HS_API='https://api.github.com/repos/'+HS_REPO
 VERSION=r'(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})'
-NAMES={'adguard':('AdGuardHome',),'tailscale':('tailscale','tailscaled')}
+NAMES={'adguard':('AdGuardHome',),'headscale':('headscale',)}
 VENDOR_FILES=frozenset(name for binaries in NAMES.values() for name in binaries)
-KEYS={'adguard':'AdGuard Home v','tailscale':'Tailscale '}
+KEYS={'adguard':'AdGuard Home v','headscale':'Headscale '}
 MANIFEST_LIMIT=256*1024
 
 def require(ok,why):
@@ -119,6 +120,11 @@ def available(old,candidate):
     require(a[0]==b[0],'Major version changes require manual review')
     return b>a
 
+def single_step(old,candidate):
+    """Headscale migrates its database one minor version at a time."""
+    a,b=version(old),version(candidate)
+    require(a[0]==b[0] and b[1]<=a[1]+1,'Headscale cannot skip a minor version')
+
 def validate_pin(text):
     require(isinstance(text,str) and re.fullmatch('[a-f0-9]{64}',text),'Missing valid official SHA-256 checksum')
     return text
@@ -140,7 +146,7 @@ class Artifact:
     pin:str
     members:dict
 
-def metadata(app,arch):
+def metadata(app,arch,installed=HS):
     if app=='adguard':
         info=json.loads(get(AGH_API))
         tag=info['tag_name']
@@ -156,19 +162,41 @@ def metadata(app,arch):
         digest=asset.get('digest') or ''
         require(digest.startswith('sha256:'),'Missing checksum published by GitHub')
         return Artifact(app,ver,url,validate_pin(digest[7:]),{'AdGuardHome':'AdGuardHome/AdGuardHome'})
-    require(app=='tailscale','Unknown app')
-    info=json.loads(get(TS_BASE+'?mode=json'))
-    ver=info['TarballsVersion']
-    version(ver)
-    require(int(ver.split('.')[1])%2==0,'Development builds of Tailscale are unsupported')
-    prefix=f'tailscale_{ver}_{arch}'
-    require(info['Tarballs'][arch]==prefix+'.tgz','Unexpected Tailscale archive')
-    url=TS_BASE+prefix+'.tgz'
-    digest=get(url+'.sha256',maximum=1024).decode('ascii').strip()
-    return Artifact(app,ver,url,validate_pin(digest),{m:prefix+'/'+m for m in NAMES[app]})
+    require(app=='headscale','Unknown app')
+    require(PLATFORMS[arch].hs_digest,'Headscale has no official build for this gateway')
+    # A new minor version can change the settings format. Wait for a manager
+    # that supports it, then move forward one minor version at a time.
+    major,minor=version(HS)[:2]
+    current=version(installed)
+    require(current[0]==major,'Major version changes require manual review')
+    series=f'v{major}.{max(current[1],min(minor,current[1]+1))}.'
+    tags=json.loads(get(HS_API+'/git/matching-refs/tags/'+series))
+    stable=[row['ref'].removeprefix('refs/tags/v') for row in tags]
+    stable=sorted((v for v in stable if re.fullmatch(VERSION,v,re.ASCII)),key=version)
+    require(stable,'No stable Headscale release available')
+    ver=stable[-1]
+    info=json.loads(get(HS_API+'/releases/tags/v'+ver))
+    require(info.get('tag_name')=='v'+ver and info.get('prerelease') is False and info.get('draft') is False,
+            'No stable Headscale release available')
+    filename=f'headscale_{ver}_linux_{arch}'
+    asset,=[x for x in info['assets'] if x['name']==filename]
+    url=f'https://github.com/{HS_REPO}/releases/download/v{ver}/{filename}'
+    require(asset.get('browser_download_url')==url and asset.get('state')=='uploaded',
+            'File differs from the official Headscale release')
+    digest=asset.get('digest') or ''
+    require(digest.startswith('sha256:'),'Missing checksum published by GitHub')
+    # The download itself is the executable, not an archive.
+    return Artifact(app,ver,url,validate_pin(digest[7:]),{'headscale':''})
 
 def unpack(artifact,arch,archive,out):
     require(sha(archive)==artifact.pin,'Download checksum mismatch')
+    if list(artifact.members.values())==['']:
+        key,=artifact.members
+        with archive.open('rb') as source:check_binary(source.read(64),arch,key)
+        # Same private staging directory. Never overwrite another file.
+        os.link(archive,out/key,follow_symlinks=False)
+        (out/key).chmod(0o700)
+        return
     # Consume each executable while the reader is already at its header.
     # getmembers() first would inflate the archive again on the next seek.
     wanted={name:key for key,name in artifact.members.items()}
@@ -260,7 +288,7 @@ def without_app(installed, app, target):
     require(len(members)>1 and app in members, 'Installed apps changed. Reopen the menu.')
     keep=REGISTRY.encode([k for k in members if k!=app])
     omitted={'adguard':{'AdGuardHome','ucg-helper','adguard.service','dns.service','panel.service','panel.socket','lan.py'},
-             'tailscale':{'tailscale','tailscaled','tailscale.service','ts_options.py'}}.get(
+             'headscale':{'headscale','headscale.service','hs_options.py','derp.map'}}.get(
                  app,{f'local/{app}.py',f'local/{app}.service'})
     require(omitted.issubset(files),'Incomplete app installation')
     omitted.update(RETIRED_FILES)
@@ -359,12 +387,12 @@ def restart_scope(installed, target, *, separate_dns=False):
     if not a or not b:
         return '@all'
     previous, candidate = version(a[1]), version(b[1])
-    if candidate < previous or previous[:2] not in ((1,4),(1,5),(1,6),(1,7)):
+    if candidate < previous or previous[:2] not in ((1,4),(1,5),(1,6),(1,7),(1,8)):
         return '@all'
-    if previous[:2] != candidate[:2] and (previous[:2],candidate[:2]) != ((1,6),(1,7)):
+    if previous[:2] != candidate[:2] and (previous[:2],candidate[:2]) not in (((1,6),(1,7)),((1,7),(1,8))):
         return '@all'
 
-    management = {'open','abrir','manage','updates.py','ts_options.py','versions','ui/gateway/manage',
+    management = {'open','abrir','manage','updates.py','versions','ui/gateway/manage',
                   'ui/install.sh','ui/ucg.py','ui/wizard.py','ui/selector.py','ui/router.py',
                   'ui/profile_import.py','ui/compat.py'}
     changes = {name for name in old-management-templates if prior[name] != incoming[name]}
@@ -402,7 +430,7 @@ def restart_scope(installed, target, *, separate_dns=False):
         # DNS layout. Older installations still need the probe migration and
         # service rendering. Keep menu-only queries conservative.
         if (separate_dns and app == 'adguard' and previous >= (1,7,3) and
-                candidate[:2] == (1,7) and affected == {'lan.py'}):
+                candidate[:2] in ((1,7),(1,8)) and affected == {'lan.py'}):
             affected.clear()
         if v1[key] != v2[key] or affected:
             restart.append(app)
@@ -442,6 +470,7 @@ def retain_newer(installed,target):
     drop_retired_files(target)
     keep=[app for app in new if version(old[app])>version(new[app])]
     require(all(app in KEYS for app in keep),'Update cannot downgrade a local service')
+    if 'headscale' in new and 'headscale' not in keep:single_step(old['headscale'],new['headscale'])
     if not keep:return
     names=inventory(target)
     prior=inventory(installed)
@@ -470,12 +499,13 @@ def stage(current,changes,arch,target):
     for artifact in changes:
         key=KEYS[artifact.app]
         require(available(old[artifact.app],artifact.release),'Update is not newer')
-        path=target/'incoming.tar.gz'
+        if artifact.app=='headscale':single_step(old['headscale'],artifact.release)
+        path=target/'incoming.download'
         get(artifact.url,path,96*1024**2)
         unpack(artifact,arch,path,target)
         path.unlink()
         body=body.replace(key+old[artifact.app],key+artifact.release)
-        binary='AdGuardHome' if artifact.app=='adguard' else 'tailscale'
+        binary='AdGuardHome' if artifact.app=='adguard' else 'headscale'
         out=sp.check_output([str(target/binary),'--version' if binary=='AdGuardHome' else 'version'],
                             stderr=sp.STDOUT,timeout=12,text=True)
         require(re.search(r'(?<![0-9.])'+re.escape(artifact.release)+r'(?![0-9.-])',out),
@@ -496,7 +526,7 @@ def record(ok,message,name='last-update.json'):
     tmp.write_text(json.dumps(status))
     tmp.replace(D/name)
 
-REPOSITORY='jcastro/unifi-app-store'
+REPOSITORY='jhonnyfRiKi/unifi-app-store'
 RELEASES='https://api.github.com/repos/'+REPOSITORY+'/releases?per_page=100'
 
 
@@ -760,7 +790,7 @@ def check(action, selected=None):
             print(f'{app[6:]} · {prev} · updated with the manager',flush=True)
             continue
         try:
-            art=metadata(app,arch)
+            art=metadata(app,arch,prev)
             update=available(prev,art.release)
         except (ValueError,TypeError,KeyError,OSError,sp.SubprocessError,AttributeError,IndexError):
             if selected:raise

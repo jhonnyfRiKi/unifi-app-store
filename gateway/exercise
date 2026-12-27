@@ -36,13 +36,13 @@ exercise() {
     C=$D/current
     UNITS=/run/systemd/system
     RDIR=ucgft-${PWD##*.}
-    SOCK=/run/$RDIR/ts.sock
+    SOCK=/run/$RDIR/hs.sock
     AG=$RDIR-adguard.service
-    TS=$RDIR-tailscale.service
+    HS=$RDIR-headscale.service
     WEB=$RDIR-panel
     LAN=$RDIR-dns.service
     HOOK=$PWD/no-boot
-    local pid ts_pid web_pid unit before
+    local pid hs_pid web_pid unit before
     before=$(host_snapshot)
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
         -keyout origin.key -out origin.pem -subj '/CN=127.0.0.1' \
@@ -53,12 +53,12 @@ exercise() {
     deploy install
     trap 'if marked; then uninstall purge; fi' EXIT
     pid=$(systemctl show -p MainPID --value "$AG")
-    ts_pid=$(systemctl show -p MainPID --value "$TS")
+    hs_pid=$(systemctl show -p MainPID --value "$HS")
     web_pid=$(systemctl show -p MainPID --value "$WEB.service")
-    [[ $pid -gt 1 && $ts_pid -gt 1 && $web_pid -gt 1 ]] || die 'Test services missing'
+    [[ $pid -gt 1 && $hs_pid -gt 1 && $web_pid -gt 1 ]] || die 'Test services missing'
     [[ $(readlink "/proc/$web_pid/ns/net") == "$(readlink "/proc/$pid/ns/net")" ]] || die 'Dashboard outside private network'
-    nsenter -t "$ts_pid" -n -- "$C/manage" isolated-net
-    log "Temporary services active. AdGuard $pid, Tailscale $ts_pid, HTTPS $web_pid"
+    nsenter -t "$hs_pid" -n -- "$C/manage" isolated-net
+    log "Temporary services active. AdGuard $pid, Headscale $hs_pid, HTTPS $web_pid"
     awk -v hz="$(getconf CLK_TCK)" '{ printf "AdGuard CPU before initial check %.2f seconds\n", ($14+$15)/hz }' "/proc/$pid/stat" | tee "$PWD/cpu.log"
     wc -l "$D"/agh/data/filters/*.txt
     panel_status
@@ -67,10 +67,10 @@ exercise() {
     panel_status
     log 'Dashboard available for 70 seconds to test access'
     sleep 70
-    ps -o comm=,rss= -p "$pid,$ts_pid,$web_pid" > "$PWD/mem.log"
+    ps -o comm=,rss= -p "$pid,$hs_pid,$web_pid" > "$PWD/mem.log"
     uninstall purge
     trap - EXIT
-    for unit in "$AG" "$TS" "$WEB.socket" "$WEB.service"; do
+    for unit in "$AG" "$HS" "$WEB.socket" "$WEB.service"; do
         if [[ -e $UNITS/$unit ]] || systemctl is-active --quiet "$unit"; then die "$unit still present"; fi
     done
     [[ ! -e $D && ! -e /run/$RDIR && -z $(ss -H -lnt 'sport = :13443') ]] || die 'Check cleanup'

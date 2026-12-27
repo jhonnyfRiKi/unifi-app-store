@@ -69,34 +69,10 @@ class Interactive(unittest.TestCase):
             _,scopes=w.adguard_settings(f,HOST)
         self.assertEqual(scopes,['10.24.0.1/15=10.24.0.2/32'])
 
-    def test_simple_name_is_validated_before_login(self):
-        runner=Mock()
-        with patch('builtins.input',side_effect=['2','My GW','-a','abc-','a'*64,'router-test']):
-            w.tailscale(runner,facts(),HOST)
-        runner.assert_called_once_with('login','--hostname','router-test')
-        self.assertEqual(self.log.getvalue().count('Open the private link'),1)
-
-    def test_bad_advanced_input_does_not_imply_approval(self):
-        runner=Mock()
-        with patch('builtins.input',side_effect=['3','Bad','node','2','2','1,1','x','1','2','no']):
-            w.tailscale(runner,facts(),HOST)
-        runner.assert_not_called()
-
-    def test_recover_labels_and_tailnet_only(self):
-        f=facts()
-        f.apps='tailscale'
-        runner=Mock()
-        with patch('builtins.input',side_effect=['3','Bad','node','2','2','1,1','1','1','1']):
-            w.tailscale(runner,f,HOST)
-        self.assertEqual(runner.call_args_list,[
-            call('login','--hostname','node'),
-            call('ts-options','--hostname','node','--allow-incoming','--subnet','10.24.0.0/23')])
-        self.assertNotIn('Tailscale DNS with AdGuard',self.log.getvalue())
-
     def test_eof_and_interrupt_while_retrying(self):
         for exc in (EOFError,KeyboardInterrupt):
-            with patch('builtins.input',side_effect=['?bad',exc]),self.assertRaises(exc):
-                w.node_name('gateway')
+            with patch('builtins.input',side_effect=['2','1','?bad',exc]),self.assertRaises(exc):
+                w.HeadscaleStep.collect('headscale',facts(),HOST,w.REGISTRY)
 
     def test_install_sets_schedule_before_optional_dns_setup(self):
         f=facts()
@@ -147,29 +123,47 @@ class Package(unittest.TestCase):
                 item.size=len(body)
                 t.addfile(item,io.BytesIO(body))
         pin=hashlib.sha256(source.read_bytes()).hexdigest()
-        sources={source.name:('https://unused.invalid',pin,{'tailscale':'node/cli','tailscaled':'node/daemon'})}
+        sources={source.name:('https://unused.invalid',pin,{'AdGuardHome':'node/cli'})}
         with patch.object(ucg,'CACHE',base),patch.object(ucg,'SOURCES',sources),contextlib.redirect_stdout(io.StringIO()):
-            ucg.package(base/'out.tgz',apps='tailscale')
+            ucg.package(base/'out.tgz',apps='adguard')
 
     def test_binary_streams(self):
         body=b'\x7fELF\x02\x01'+b'\0'*12+b'\xb7\0'+b'x'*256789
         with tempfile.TemporaryDirectory() as d:
             base=Path(d)
-            self.bundle(base,['./node/daemon','node/cli'],body)
+            self.bundle(base,['./node/other','node/cli'],body)
             with tarfile.open(base/'out.tgz') as t:
                 manifest=t.extractfile('SHA256SUMS').read().decode()
-                for name in ('tailscale','tailscaled'):
+                for name in ('AdGuardHome',):
                     self.assertEqual(t.extractfile(name).read(),body)
                     self.assertIn(hashlib.sha256(body).hexdigest()+'  '+name+'\n',manifest)
                     self.assertEqual(t.getmember(name).mode,0o700)
 
     def test_duplicate_missing_or_wrong_executable(self):
-        path=['node/cli','node/daemon']
+        path=['node/cli','node/other']
         body=b'\x7fELF\x02\x01'+b'\0'*12+b'\xb7\0'+b'x'*137
         with tempfile.TemporaryDirectory() as d:
-            for names,data in [(path+['./node/cli'],body),(path[:1],body),(path,b'?'+body[1:]),(path,body[:23])]:
+            for names,data in [(path+['./node/cli'],body),(path[1:],body),(path,b'?'+body[1:]),(path,body[:23])]:
                 with self.subTest(paths=names,length=len(data)),self.assertRaises(ValueError):
                     self.bundle(Path(d),names,data)
+
+    def test_plain_executable_is_checked_before_packaging(self):
+        body=b'\x7fELF\x02\x01'+b'\0'*12+b'\xb7\0'+b'x'*256789
+        for data,pin,ok in ((body,None,True),(b'?'+body[1:],None,False),(body,'0'*64,False)):
+            with self.subTest(ok=ok),tempfile.TemporaryDirectory() as d:
+                base=Path(d)
+                (base/'headscale-bin').write_bytes(data)
+                pin=pin or hashlib.sha256(data).hexdigest()
+                sources={'headscale-bin':('https://unused.invalid',pin,{'headscale':''})}
+                with patch.object(ucg,'CACHE',base),patch.object(ucg,'SOURCES',sources),contextlib.redirect_stdout(io.StringIO()):
+                    if not ok:
+                        with self.assertRaises(ValueError):ucg.package(base/'out.tgz',apps='headscale')
+                        continue
+                    ucg.package(base/'out.tgz',apps='headscale')
+                with tarfile.open(base/'out.tgz') as t:
+                    self.assertEqual(t.extractfile('headscale').read(),body)
+                    self.assertEqual(t.getmember('headscale').mode,0o700)
+                    self.assertIn(pin+'  headscale\n',t.extractfile('SHA256SUMS').read().decode())
 
 
 class LocalPerformance(unittest.TestCase):
@@ -276,8 +270,8 @@ class LocalPerformance(unittest.TestCase):
                     entry=tarfile.TarInfo(name)
                     entry.size=len(body)
                     src.addfile(entry,io.BytesIO(body))
-            update=up.Artifact("tailscale","1.0.0","",up.sha(archive),
-                               {"tailscale":"node/cli","tailscaled":"node/daemon"})
+            update=up.Artifact("adguard","1.0.0","",up.sha(archive),
+                               {"AdGuardHome":"node/cli"})
             with self.assertRaises(ValueError):up.unpack(update,"arm64",archive,out)
             self.assertEqual(list(out.iterdir()),[out/"other"])
             self.assertEqual((out/"other").read_bytes(),b"keep")
@@ -298,5 +292,5 @@ class LocalPerformance(unittest.TestCase):
             (d/"helper").mkdir()
             with (ucg.ROOT/"helper/ucg-arm64").open("rb") as helper:
                 (d/"helper/ucg-arm64").write_bytes(helper.read(64)+b"x"*256789)
-            with patch.object(ucg,"ROOT",d),self.assertRaisesRegex(ValueError,"helper checksum"):
+            with patch.object(ucg,"ROOT",d),self.assertRaisesRegex(ValueError,"checksum mismatch · ucg-helper"):
                 ucg.package(ucg.LocalPayload(d/"stage"),apps="adguard")

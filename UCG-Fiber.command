@@ -84,31 +84,34 @@ open_ucg() {
     echo 'Check the certificate fingerprint with option 4.'
     open "https://$host:$port"
 }
-tailscale_ucg() {
-    local choice name subnet
-    printf '\n%s\n' 'Tailscale   ·   Choose an action'
-    echo '  1   Link account and choose name'
-    echo '  2   Advertise a subnet'
-    echo '  3   Offer an exit node'
-    echo '  4   Advertise a subnet and exit node'
-    echo '  5   Withdraw routes and block incoming connections'
+headscale_ucg() {
+    local choice url lan name code
+    printf '\n%s\n' 'Headscale   ·   Choose an action'
+    echo '  1   Show address, users and devices'
+    echo "  2   Set public address with a Let's Encrypt certificate"
+    echo '  3   Create a user'
+    echo '  4   Create a one-time key for a new device'
+    echo '  5   Approve a device waiting in the browser'
+    echo '  6   Turn off public access'
     echo '  0   Back'
     read -r -p '> ' choice || return
     case "$choice" in
-      1) read -r -p 'Name [ucg-fiber] > ' name || return
-         run_ucg login --hostname "${name:-ucg-fiber}" ;;
-      2|3|4)
-         echo 'This replaces current advertisements and allows incoming connections according to tailnet policies.'
-         echo 'Check those policies and the routes advertised by other devices before continuing.'
-         local args=(routes --allow-incoming)
-         if [[ $choice != 3 ]]; then
-             read -r -p 'Subnet in CIDR notation, e.g. 192.168.1.0/24 > ' subnet || return
-             args+=(--subnet "$subnet")
-         fi
-         if [[ $choice != 2 ]]; then args+=(--exit-node); fi
-         if confirm_action Advertise; then run_ucg "${args[@]}"; fi ;;
-      5) echo 'Withdraw all advertised routes?'
-         if confirm_action Remove; then run_ucg routes; fi ;;
+      1) run_ucg hs-info ;;
+      2) read -r -p 'Public address, e.g. https://vpn.example.com > ' url || return
+         read -r -p "Gateway LAN IP that receives connections [$host] > " lan || return
+         lan=${lan:-$host}
+         echo "Forward WAN TCP 443 to $lan TCP 10443 in UniFi Network."
+         if confirm_action Apply; then run_ucg hs-options --url "$url" --address "$lan"; fi ;;
+      3|4|5)
+         read -r -p 'User name > ' name || return
+         case "$choice" in
+           3) run_ucg hs-user "$name" ;;
+           4) run_ucg hs-key "$name" ;;
+           5) read -r -p 'Code shown in the browser, hskey-authreq-… > ' code || return
+              run_ucg hs-register "$name" "$code" ;;
+         esac ;;
+      6) echo 'Users and devices are kept, but they cannot sign in until you set a public address again.'
+         if confirm_action 'Turn off'; then run_ucg hs-off; fi ;;
     esac
 }
 while true; do
@@ -118,7 +121,7 @@ while true; do
   2   Run an isolated test before installing
   3   Advanced AdGuard Home setup
   4   Status and certificate fingerprint
-  5   Configure Tailscale
+  5   Configure Headscale
   6   Open AdGuard in a browser
   7   Restore services from /data
   8   Uninstall and keep data
@@ -136,7 +139,7 @@ MENU
         2) run_ucg trial ;;
         3) setup_ucg ;;
         4) run_ucg status ;;
-        5) tailscale_ucg ;;
+        5) headscale_ucg ;;
         6) open_ucg ;;
         7) run_ucg repair ;;
         8) if confirm_action Uninstall; then run_ucg uninstall; fi ;;

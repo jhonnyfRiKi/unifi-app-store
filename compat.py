@@ -6,14 +6,14 @@ import hashlib
 import ipaddress
 import re
 
-TS = "1.106.6"
+HS = "0.29.9"
 AGH = "v1.0.3"
 # The updater reads this JSON line without importing downloaded code.
 BUNDLED_VERSIONS = {"movistar": "0.2.5", "stopliga": "0.1.6"}
 # Passive setup files in the local menu. Only a selected app gets a live unit.
 APP_TEMPLATES = {
     'adguard': ('adguard.service', 'dns.service', 'panel.service', 'panel.socket', 'lan.py'),
-    'tailscale': ('tailscale.service', 'ts_options.py'),
+    'headscale': ('headscale.service', 'hs_options.py', 'derp.map'),
     'movistar': ('movistar.py', 'movistar.service'),
     'stopliga': ('stopliga.py', 'stopliga.service'),
 }
@@ -37,12 +37,12 @@ class App:
 # Adding a checkbox must never silently expand an installed profile.
 BUILTINS = (
     App('adguard', 'AdGuard Home', 'DNS', AGH.lstrip('v'), 'Block ads and manage local DNS records.'),
-    App('tailscale', 'Tailscale', 'VPN', TS, 'Connect to your home network remotely using Tailscale.'),
+    App('headscale', 'Headscale', 'VPN', HS, 'Host your own control server for Tailscale clients.'),
     App('movistar', 'Movistar Triple VLAN', 'ISP', BUNDLED_VERSIONS['movistar'], 'TV and phone for Spain. Based on research by Heriberto (@ghosthvj).'),
     App('stopliga', 'StopLiga', 'VPN', BUNDLED_VERSIONS['stopliga'], 'Route affected IPs via a UniFi VPN. By Jonatan Castro (@jcastro).'),
 )
 NETWORK_APPS = frozenset(BUNDLED_VERSIONS)
-BUNDLES = {'both': ('adguard', 'tailscale')}
+BUNDLES = {'both': ('adguard', 'headscale')}
 DEFAULT_PROFILE = 'both'
 
 
@@ -229,22 +229,22 @@ class Platform:
     bits: int
     machine: int
     agh_digest: str
-    ts_digest: str
+    hs_digest: str
     helper_digest: str
 
 
 PLATFORMS = {
     "arm64": Platform("arm64", 64, 183,
         "87ccc0d235f4d6b1746ca173d4df9e6badda0a03ff91c499c4bf6d2df78cee45",
-        "76acc25127c51ea02241030e996e986144d8b9e1097140bba84bd37853ed0c28",
+        "06a6bd3a64847786bac16c1ee27a9fbd77e9bdeae2341c53b076e32acf30cea9",
         "d5e2fe3c0ea89d880e47fe5a2980756c768e04cc6b3632f83fd57f9f5b3a5baf"),
     "amd64": Platform("amd64", 64, 62,
         "a0c599480f511178abec1fe1c05a7a7656a9772611618f1968243bd62ccabd2e",
-        "c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7",
+        "b40becb5d94675a05fa7ec11a5ccd0c5c92ecaf03aee80afd3b0c05ef1cfe746",
         "ae25bb35a91ae18624df676509e3db526d912f9bed475cde82ba6ca28d4aedef"),
     "arm": Platform("armv7", 32, 40,
         "08616f8bc62a696c9b7fc0514a217fbdfcf6114c194f7e6ce2e009c2367e37b7",
-        "ea9d0c86cc5018233ad4a0669e0ddda5de9b38c97d86782ff59cbfee04d620fc",
+        "",
         "bcd6585d1b5a63be61ca8fab9f106ebf5330268a8051c5e03e8d99cd90c280c5"),
 }
 
@@ -252,13 +252,26 @@ PLATFORMS = {
 def artifacts(arch):
     target = PLATFORMS[arch]
     ag = f"AdGuardHome_linux_{target.agh_arch}.tar.gz"
-    ts = f"tailscale_{TS}_{arch}"
-    return {
+    files = {
         ag: (f"https://github.com/AdguardTeam/AdGuardHome/releases/download/{AGH}/{ag}",
              target.agh_digest, {"AdGuardHome": "AdGuardHome/AdGuardHome"}),
-        ts + ".tgz": (f"https://pkgs.tailscale.com/stable/{ts}.tgz", target.ts_digest,
-                      {k: f"{ts}/{k}" for k in ("tailscale", "tailscaled")}),
     }
+    if target.hs_digest:
+        hs = f"headscale_{HS}_linux_{arch}"
+        # An empty member means that the download itself is the executable.
+        files[hs] = (f"https://github.com/juanfont/headscale/releases/download/v{HS}/{hs}",
+                     target.hs_digest, {"headscale": ""})
+    return files
+
+
+def unavailable(arch):
+    """Apps without an official build for this architecture."""
+    return () if PLATFORMS[arch].hs_digest else ('headscale',)
+
+
+def check_available(arch, apps):
+    if any(REGISTRY.has(apps, key) for key in unavailable(arch)):
+        raise ValueError('Headscale has no official build for 32-bit ARM gateways. Select other apps.')
 
 
 def sha256_file(path):
@@ -297,16 +310,6 @@ def source(value, address):
     ):
         raise ValueError("Choose a client IP. The router, network and broadcast addresses are invalid")
     return str(n)
-
-
-def advertised(values):
-    nets = [ipaddress.IPv4Network(v, strict=True) for v in values]
-    if any(n.prefixlen < 16 or not any(n.subnet_of(p) for p in PRIVATE) for n in nets):
-        raise ValueError("Only private IPv4 routes with a prefix of /16 or longer can be advertised")
-    for i, n in enumerate(nets):
-        if any(n.overlaps(other) for other in nets[:i]):
-            raise ValueError("Duplicate or overlapping routes")
-    return ",".join(map(str, nets))
 
 
 def port(value):
@@ -351,7 +354,7 @@ class Facts:
     link: tuple = ()
     custom: bool = False
     zones: dict = field(default_factory=dict)
-    ts_options: bool = False
+    hs_options: bool = False
     gateway_python: bool = True
     updates: bool = False
     legacy_filter: bool = False
@@ -424,7 +427,7 @@ class Facts:
                 raise ValueError("Unknown local zone")
             zones[dev]=zone if dev not in zones else None
         return cls(arch[0], interfaces, set(map(int,busy)), values("EXISTS") == ["1"],
-                   apps[0], peer, link, bool(values("CUSTOM")),zones,values("TS_OPTIONS")==["1"],
+                   apps[0], peer, link, bool(values("CUSTOM")),zones,values("HS_OPTIONS")==["1"],
                    values("PYTHON") in ([],["1"]),values("UPDATES")==["1"],
                    values("LEGACY_FILTER")==["1"],values("PANEL_ACCESS")==["1"], tuple(values("PANEL_CLIENT")),
                    values("CAN_ADD")==["1"],values("MANAGER_UPDATES")==["1"],values("MANAGER_AUTO")==["1"],

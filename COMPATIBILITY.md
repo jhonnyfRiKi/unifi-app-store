@@ -1,6 +1,8 @@
-# Gateway compatibility · 1.7.10
+# Gateway compatibility · 1.8.0
 
 The installer checks each gateway’s capabilities before making changes.
+
+The hardware tests below come from the [original project](https://github.com/jcastro/unifi-app-store) and its Tailscale app. **Headscale has not been tested on a gateway yet.** [See what was tested](TESTING.md#headscale).
 
 | Gateway | UniFi OS | Network | Hardware tests |
 | --- | --- | --- | --- |
@@ -22,14 +24,14 @@ The installer displays the following results.
 | --- | --- |
 | Software | Identifiable UniFi OS and locally installed Network. Numeric release and build numbers are accepted. Unknown formats and conflicting packages stop setup. |
 | Console | Administrative Debug or local SSH, Linux with Bash, systemd 243+ (247+ for optional local apps), Python 3.9+, curl and standard UniFi utilities. |
-| Architecture | Little-endian ARM64, ARMv7 or x86-64. The installer checks binary headers and hashes. |
+| Architecture | Little-endian ARM64, ARMv7 or x86-64. Headscale has no official ARMv7 build, so it needs ARM64 or x86-64. The installer checks binary headers and hashes. |
 | Storage | Writable, executable `/data` with at least 240 MiB free after staging. Leave additional space for downloads, app data, lists and recovery. |
 | Memory | At least 360 MiB available for setup. An isolated test alongside installed services requires 440 MiB free. Each optional local service adds 64 MiB to setup requirements. |
-| Services | Free ports, no conflicting units or overrides. Tailscale requires no competing daemon on the same gateway. |
+| Services | Free ports, no conflicting units or overrides. Headscale requires no other Headscale or Tailscale service on the same gateway. It also needs a free local TCP port, 10443 by default. |
 | Dashboard | A private management IPv4 address, an active LAN or recognized custom zone, OpenSSL and systemd sockets. Up to 64 sources on 16 interfaces. The primary address must be outside the guest zone. Other eligible LANs, including guests, can connect where UniFi allows it. |
 | Filtered DNS | Recognized UniFi zone chains, iptables and 1–16 distinct local IPv4 interfaces. Sources must belong to the selected network and be between /16 and /32. |
 
-AdGuard sizes its memory limit automatically. Open **Status and diagnostics → Details** to see the running limit and any memory warnings. Tailscale and the dashboard keep their own limits of 192 and 52 MiB.
+AdGuard sizes its memory limit automatically. Open **Status and diagnostics → Details** to see the running limit and any memory warnings. Headscale and the dashboard keep their own limits of 256 and 52 MiB.
 
 ### How AdGuard uses memory
 
@@ -49,7 +51,7 @@ AdGuard sizes its memory limit automatically. Open **Status and diagnostics → 
 ### When to stop
 
 - Resolve conflicting routes, unknown zones, duplicate addresses or port conflicts before continuing. Keep local console access.
-- If filtering must never be bypassed, review the [DNS fallback](https://github.com/jcastro/unifi-app-store/blob/main/docs/recovery.md#dns-fallback) first. Clients using encrypted DNS, IPv6 or an external resolver can take a different path.
+- If filtering must never be bypassed, review the [DNS fallback](https://github.com/jhonnyfRiKi/unifi-app-store/blob/main/docs/recovery.md#dns-fallback) first. Clients using encrypted DNS, IPv6 or an external resolver can take a different path.
 - After changing firmware, verify [offline recovery](docs/recovery.md) and test DNS from a client. Keep a working native DNS path.
 
 [Quick start](README.md#quick-start) · [Automated checks](TESTING.md)

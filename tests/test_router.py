@@ -66,7 +66,7 @@ class Native(unittest.TestCase):
                     run.assert_not_called()
                     self.assertIn('UniFi DNS',out.getvalue())
                     self.assertIn(message,' '.join(out.getvalue().split()))
-                    self.assertNotIn('Tailscale',out.getvalue())
+                    self.assertNotIn('Headscale',out.getvalue())
                     self.assertEqual((base/'tsdns.json').read_text(),'unchanged')
 
     def test_new_menu_warns_before_old_manager_can_touch_remote_filter(self):
@@ -216,7 +216,7 @@ class Native(unittest.TestCase):
         state=ucg.Facts.parse('UCG_ARCH=arm64\nUCG_OS=6.0.19\nUCG_NETWORK=11.1.61\n'
                               'UCG_EXISTS=1\nUCG_APPS=both\nUCG_BUSY=53\nUCG_SAVED_ONLY=1\n')
         self.assertTrue(state.saved_only)
-        for key in ('adguard','tailscale'):
+        for key in ('adguard','headscale'):
             self.assertEqual([x[1] for x in router.w.app_actions(key,state,False)],['repair','purge'])
         with patch('builtins.input',side_effect=['1','3','q']),contextlib.redirect_stdout(io.StringIO()) as result:
             self.assertEqual(router.w.maintenance_choice(state,True,False)[1],'exit')
@@ -297,7 +297,7 @@ class RemovalNavigation(unittest.TestCase):
     def execute(self,ssh,action,args,**kwargs):
         if action=='remove-app':
             self.assertEqual(args,('adguard','both'))
-            self.site.apps='tailscale'
+            self.site.apps='headscale'
         else:self.assertEqual(action,'doctor')
         return self.site
 
@@ -325,8 +325,8 @@ class RemovalNavigation(unittest.TestCase):
         self.assertNotIn('Installed',empty)
 
     def test_local_shortcut_survives_deleting_its_own_directory(self):
-        self.site.apps='tailscale'
-        self.play(['2','3','1','q'],True)
+        self.site.apps='headscale'
+        self.play(['2','7','1','q'],True)
         self.assertFalse(self.ui.exists())
         self.assertEqual(Path.cwd(),self.base)
         self.download.assert_not_called()
@@ -393,9 +393,9 @@ class RemovalNavigation(unittest.TestCase):
         self.site.apps='both'
         self.play(['1','3','1','q'])
         self.assertTrue(self.state.exists())
-        self.assertEqual(self.site.apps,'tailscale')
+        self.assertEqual(self.site.apps,'headscale')
         self.resume.assert_not_called()
-        self.assertRegex(self.out.getvalue(),r'Tailscale +Installed')
+        self.assertRegex(self.out.getvalue(),r'Headscale +Installed')
         self.assertRegex(self.out.getvalue(),r'AdGuard Home +Available')
 
     def test_cancel_does_not_empty_the_store(self):
@@ -437,15 +437,15 @@ class ScreenOutput(unittest.TestCase):
                  'udp 127.0.0.1:1053','tcp 10.24.0.1%br0:13443']
         alerts=['· Manual app updates','· Manual manager updates',
                 'ucgf-dns.service failed / enabled','· HTTPS certificate expires in less than 30 days',
-                '· Check DNS over Tailscale. Tunnel verification is pending.']
+                '· Check DNS manually.']
         self.assertEqual(self.render(pending+alerts,preparing=True).splitlines(),alerts)
         self.assertEqual(self.render(pending+alerts).splitlines(),pending+alerts)
 
     def test_wizard_reports_real_settings(self):
-        ts=dict(state='Stopped',hostname='edge',incoming=True,exit_node=False,subnets=['10.24.0.0/23'],protected=True)
+        server=dict(state='Unavailable',settings=None,users=[],nodes=[])
         lans=[dict(dev='br0',addr='10.24.0.1/23',src='10.24.1.34/32',zone='UBIOS_LAN_LOCAL_USER')]
-        result=self.render([json.dumps(ts),json.dumps(lans),'UCG_LINK=unknown yes '+'a'*64+' '+'b'*64])
-        for text in ['paused · edge','10.24.0.0/23','10.24.1.34/32 → 10.24.0.1',
+        result=self.render([json.dumps(server),json.dumps(lans),'UCG_LINK=unknown yes '+'a'*64+' '+'b'*64])
+        for text in ['Headscale · not answering','10.24.1.34/32 → 10.24.0.1',
                      'TCP 8883 · unconfirmed','HTTPS · OK']:
             self.assertIn(text,result)
         self.assertNotIn('UCG_LINK',result)
@@ -507,7 +507,7 @@ class Vendor(unittest.TestCase):
         for x in ['v1.4.0','1.2.4-rc1','2.1.0','1.2.03','1.x.2','1.3.2\n','1.3.2/','1.2']:
             with self.assertRaises(ValueError):up.available('1.0.0',x)
     def test_parse_releases(self):
-        self.assertEqual(up.versions('UniFi Gateway 1.4.0 · arm64 · Tailscale 1.106.6'),{'tailscale':'1.106.6'})
+        self.assertEqual(up.versions('UniFi Gateway 1.4.0 · arm64 · Headscale 1.106.6'),{'headscale':'1.106.6'})
         self.assertEqual(up.versions('Cloud · arm · AdGuard Home v1.0.3'),{'adguard':'1.0.3'})
     def test_validate_ag_origin(self):
         name='AdGuardHome_linux_arm64.tar.gz'
@@ -519,13 +519,59 @@ class Vendor(unittest.TestCase):
                        dict(draft=True),dict(prerelease=True),dict(assets=[]),dict(assets=[asset,asset])):
             with patch.object(up,'get',return_value=json.dumps(dict(info,**change))),self.assertRaises(ValueError):
                 up.metadata('adguard','arm64')
-    def test_validate_ts_origin(self):
-        obj=dict(TarballsVersion='1.106.6',Tarballs={'amd64':'tailscale_1.106.6_amd64.tgz'})
-        with patch.object(up,'get',side_effect=[json.dumps(obj),b'0'*64]):
-            self.assertEqual(up.metadata('tailscale','amd64').release,'1.106.6')
-        for change in (dict(TarballsVersion='1.107.0'),dict(Tarballs={'amd64':'../other'})):
-            with patch.object(up,'get',return_value=json.dumps(dict(obj,**change))),self.assertRaises(ValueError):
-                up.metadata('tailscale','amd64')
+    def test_validate_headscale_origin(self):
+        pinned=up.HS
+        major,minor,patch_level=map(int,pinned.split('.'))
+        newest=f'{major}.{minor}.{patch_level+2}'
+        name=f'headscale_{newest}_linux_amd64'
+        asset=dict(name=name,state='uploaded',digest='sha256:'+'2'*64,
+                   browser_download_url=f'https://github.com/juanfont/headscale/releases/download/v{newest}/{name}')
+        info=dict(assets=[asset],tag_name='v'+newest,draft=False,prerelease=False)
+        def server(info,tags=(pinned,newest,newest+'-beta.1',f'{major}.{minor}.{patch_level+1}')):
+            def get(url):
+                if '/matching-refs/' in url:
+                    series=url.rpartition('/v')[2]
+                    return json.dumps([{'ref':'refs/tags/v'+t} for t in tags if t.startswith(series)])
+                self.assertTrue(url.endswith('/releases/tags/v'+newest),url)
+                return json.dumps(info)
+            return patch.object(up,'get',side_effect=get)
+        with server(info):
+            found=up.metadata('headscale','amd64',pinned)
+            self.assertEqual((found.release,found.pin,found.members),(newest,'2'*64,{'headscale':''}))
+            with self.assertRaisesRegex(ValueError,'no official build'):up.metadata('headscale','arm',pinned)
+            with self.assertRaises(ValueError):up.metadata('headscale','amd64','1.0.0')
+        for change in (dict(draft=True),dict(prerelease=True),dict(assets=[]),dict(assets=[asset,asset]),dict(tag_name='v'+pinned),
+                       dict(assets=[dict(asset,digest=None)]),dict(assets=[dict(asset,browser_download_url='https://invalid.local/')])):
+            with self.subTest(change=change),server(dict(info,**change)),self.assertRaises(ValueError):
+                up.metadata('headscale','amd64',pinned)
+        with server(info,tags=()),self.assertRaisesRegex(ValueError,'No stable'):up.metadata('headscale','amd64',pinned)
+    def test_headscale_never_skips_a_minor_version(self):
+        seen=[]
+        def get(url):
+            seen.append(url)
+            return '[]'
+        with patch.object(up,'get',side_effect=get),patch.object(up,'HS','0.32.1'):
+            for installed in ('0.29.9','0.31.0','0.32.1'):
+                with self.assertRaisesRegex(ValueError,'No stable'):up.metadata('headscale','arm64',installed)
+        self.assertEqual([url.rpartition('/')[2] for url in seen],['v0.30.','v0.32.','v0.32.'])
+        up.single_step('0.29.9','0.30.0')
+        for invalid in ('0.31.0','1.0.0'):
+            with self.assertRaises(ValueError):up.single_step('0.29.9',invalid)
+    def test_plain_executable_download(self):
+        body=b'\x7fELF\x02\x01'+b'\0'*12+b'\xb7\0'+b'x'*300
+        with tempfile.TemporaryDirectory() as d:
+            source,out=Path(d)/'download',Path(d)/'out'
+            out.mkdir()
+            source.write_bytes(body)
+            for pin,arch,ok in (('0'*64,'arm64',False),(up.sha(source),'amd64',False),(up.sha(source),'arm64',True)):
+                artifact=up.Artifact('headscale','0.30.0','',pin,{'headscale':''})
+                if ok:up.unpack(artifact,arch,source,out)
+                else:
+                    with self.assertRaises(ValueError):up.unpack(artifact,arch,source,out)
+                self.assertEqual((out/'headscale').exists(),ok)
+            self.assertEqual((out/'headscale').read_bytes(),body)
+            self.assertEqual((out/'headscale').stat().st_mode&0o777,0o700)
+            with self.assertRaises(FileExistsError):up.unpack(artifact,'arm64',source,out)
     def test_untrusted_files(self):
         with tempfile.TemporaryDirectory() as d:
             base=Path(d)
@@ -533,19 +579,19 @@ class Vendor(unittest.TestCase):
                 (base/'SHA256SUMS').write_text('f'*64+'  '+name+'\n')
                 with self.assertRaises(ValueError):up.inventory(base)
     def test_bad_digest(self):
-        artifact=up.Artifact('tailscale','1.106.6','https://example.invalid','a'*64,{'tailscale':'client'})
+        artifact=up.Artifact('headscale','1.106.6','https://example.invalid','a'*64,{'headscale':'client'})
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'bad'
             p.write_bytes(b'wrong')
             with self.assertRaises(ValueError):up.unpack(artifact,'arm64',p,Path(d))
-            self.assertFalse((Path(d)/'tailscale').exists())
+            self.assertFalse((Path(d)/'headscale').exists())
     def test_units_after_restart(self):
         service=(ucg.GATEWAY/'updates.service').read_text()
         for flag in ('autoupdate','manager-auto'):
             self.assertIn('ConditionPathExists=|/data/ucg-fiber/'+flag,service)
         self.assertIn('ExecCondition=/data/ucg-fiber/current/manage startup updates',service)
         self.assertIn('WantedBy=multi-user.target',service)
-        for name in ('adguard','tailscale'):
+        for name in ('adguard','headscale'):
             self.assertIn('ProtectSystem=strict',(ucg.GATEWAY/(name+'.service')).read_text())
 
 if __name__=='__main__':unittest.main()

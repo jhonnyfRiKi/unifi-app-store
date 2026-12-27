@@ -9,9 +9,9 @@ UNITS=/etc/systemd/system
 HOOK=/data/on_boot.d/61-ucg-fiber.sh
 MENU_LINK=/usr/local/bin/unifistore
 AG=ucgf-adguard.service
-TS=ucgf-tailscale.service
+HS=ucgf-headscale.service
 LAN=ucgf-dns.service
-SOCK=/run/ucg-fiber/ts.sock
+SOCK=/run/ucg-fiber/hs.sock
 SIG='# ucg-fiber-tools v1'
 TEST=0
 WEB=ucgf-panel
@@ -39,19 +39,19 @@ LOCAL_KEYS=()
 EXTRAS=()
 EXTRA_UNITS=()
 has_ag() { [[ $APPS == both || "+$APPS+" == *+adguard+* ]]; }
-has_ts() { [[ $APPS == both || "+$APPS+" == *+tailscale+* ]]; }
+has_hs() { [[ $APPS == both || "+$APPS+" == *+headscale+* ]]; }
 parse_apps() {
     local LC_ALL=C key previous='' ids
     EXTRAS=()
     EXTRA_UNITS=()
     [[ $APPS != both ]] || return 0
-    [[ $APPS =~ ^[a-z][a-z0-9_-]*(\+[a-z][a-z0-9_-]*)*$ && $APPS != adguard+tailscale ]] || die 'Invalid selection'
+    [[ $APPS =~ ^[a-z][a-z0-9_-]*(\+[a-z][a-z0-9_-]*)*$ && $APPS != adguard+headscale ]] || die 'Invalid selection'
     IFS=+ read -r -a ids <<< "$APPS"
     for key in "${ids[@]}"; do
         [[ $previous < $key ]] || die 'Duplicate or out-of-order selection'
         previous=$key
         case "$key" in
-            adguard|tailscale) ;;
+            adguard|headscale) ;;
             movistar|stopliga)
                 EXTRAS+=("$key")
                 EXTRA_UNITS+=("ucgf-app-$key.service") ;;
@@ -64,6 +64,10 @@ parse_apps() {
 }
 load_apps() {
     local file=$1/components
+    # The original store installs a Tailscale client under the same profile names.
+    # Its files are not compatible. Never manage, repair or remove them from here.
+    [[ ! -e $1/tailscaled && ! -L $1/tailscaled ]] ||
+        die 'This gateway has the Tailscale app from the original UniFi App Store. Delete that app with its own menu first.'
     APPS=both
     if [[ -e $file || -L $file ]]; then
         [[ -s $file && -f $file && ! -L $file ]] || die 'Invalid selection'
@@ -78,7 +82,7 @@ updates_needed() {
 }
 if [[ -f $D/pending/addition || -f $D/pending/removal ]]; then
     case "${1:-}" in
-        recover|repair|status|doctor|connectivity|panel-inventory|startup|check-lan|watch|clear|ts-policy) ;;
+        recover|repair|status|doctor|connectivity|panel-inventory|startup|check-lan|watch|clear) ;;
         *) die 'App change interrupted. Choose Repair first.' ;;
     esac
 fi
@@ -105,7 +109,7 @@ fi
 selected_units() {
     ACTIVE=()
     if has_ag; then ACTIVE+=("$AG"); fi
-    if has_ts; then ACTIVE+=("$TS"); fi
+    if has_hs; then ACTIVE+=("$HS"); fi
     ACTIVE+=("${EXTRA_UNITS[@]}")
 }
 DNS_PORT=1053
@@ -160,7 +164,7 @@ lan_records() {
         dev !~ /^[A-Za-z0-9_.-]+$/ || $4 !~ /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/ {next}
         {print dev,$4}'
 }
-# This read-only operation runs on every DNS watch cycle and on Tailscale
+# This read-only operation runs on every DNS watch cycle and on Headscale
 # LAN validation. Stop here before Bash parses the installation routines.
 if [[ ${1:-} == lan-records ]]; then
     if marked; then
@@ -254,7 +258,7 @@ check_units() {
     if [[ -e $D || -L $D ]]; then marked || die "Existing $D belongs to another installation"; fi
     local units=("$UPD" "$REC.service" "$REC.timer" "${EXTRA_UNITS[@]}")
     if has_ag; then units+=("$AG" "$LAN" "$WEB.service" "$WEB.socket"); fi
-    if has_ts; then units+=("$TS"); fi
+    if has_hs; then units+=("$HS"); fi
     check_unit_files "${units[@]}"
     if [[ -e $HOOK || -L $HOOK ]]; then
         if ! marked || ! owned "$HOOK"; then die "Unmanaged file · $HOOK"; fi
@@ -284,16 +288,17 @@ check_unit_files() {
         [[ -z $overrides ]] || die "External overrides detected for $name"
     done
 }
-check_ts_conflict() {
+check_hs_conflict() {
     local own pid
-    if systemctl is-active --quiet tailscaled.service || [[ -S /run/tailscale/tailscaled.sock ]]; then
-        die 'Another Tailscale installation detected on this gateway'
+    if systemctl is-active --quiet headscale.service; then
+        die 'Another Headscale installation detected on this gateway'
     fi
-    own=$(systemctl show -p MainPID --value "$TS" 2>/dev/null || true)
+    own=$(systemctl show -p MainPID --value "$HS" 2>/dev/null || true)
     if command -v pgrep >/dev/null; then
+        # Short-lived administrative commands use the same executable.
         while read -r pid; do
-            [[ -z $pid || $pid == "$own" ]] || die 'Another tailscaled process is running'
-        done < <(pgrep -x tailscaled || true)
+            [[ -z $pid || $pid == "$own" ]] || die 'Another Headscale server is running'
+        done < <(pgrep -f '^([^ ]*/)?headscale (.* )?serve( |$)' || true)
     fi
 }
 preflight() {
@@ -316,7 +321,7 @@ preflight() {
     # of change, for the selected app and shared manager files only.
     if [[ ${1:-} != installed ]]; then
         check_units
-        if has_ts && [[ ${1:-} != removal ]]; then check_ts_conflict; fi
+        if has_hs && [[ ${1:-} != removal ]]; then check_hs_conflict; fi
     fi
     if [[ -d /data/on_boot.d ]] && systemctl is-enabled --quiet udm-boot.service 2>/dev/null; then
         log 'Additional recovery available with UniFi Common'
@@ -354,7 +359,7 @@ doctor() {
     fi
     if command -v python3 >/dev/null && python3 -IBc 'import sys; sys.exit(sys.version_info < (3,9))'; then
         printf 'UCG_PYTHON=1\n'
-        if [[ -f $C/ts_options.py ]]; then printf 'UCG_TS_OPTIONS=1\n'; fi
+        if [[ -f $C/hs_options.py ]]; then printf 'UCG_HS_OPTIONS=1\n'; fi
         if [[ -f $D/enabled && ! -e $D/pending && -f $C/updates.py ]] && grep -q '^def manager(action' "$C/updates.py"; then
             printf 'UCG_MANAGER_UPDATES=1\n'
             if grep -Fq 'UCG_UNIFIED_UPDATES=1' "$C/manage"; then printf 'UCG_UNIFIED_UPDATES=1\n'; fi
@@ -414,30 +419,28 @@ dns_check() {
         [[ $reply =~ ^abcd[89a-f]..000010001 && $reply == *0004"$3"* ]]
     ' _ "$1" "${2:-block}" "${3:-00000000}" "$DNS_PORT"
 }
-ts() { "$C/tailscale" --socket="$SOCK" "$@"; }
 state() {
-    [[ -S $SOCK ]] || return 1
-    local data
-    data=$(timeout 4 "$C/tailscale" --socket="$SOCK" status --json --peers=false 2>/dev/null) ||
-        data=$(timeout 4 "$C/tailscale" --socket="$SOCK" status --json 2>/dev/null) || return 1
-    sed -n 's/^ *"BackendState": *"\([^"]*\)".*/\1/p' <<< "$data"
+    local config=${SOCK%/*}/headscale.json
+    [[ -S $SOCK && -f $config ]] || return 1
+    timeout 6 "$C/headscale" --config "$config" health --output json >/dev/null 2>&1 || return 1
+    # The rendered file is the configuration of the running server.
+    if grep -q '^ "server_url": "https://' "$config"; then echo Running; else echo NotConfigured; fi
 }
-ts_policy() {
-    # Before registration the daemon discards prefs on restart. After login,
-    # preserve the operator's explicit announcements and inbound policy.
-    local backend
-    # Only the project updater may replace the paired binaries and their manifest.
-    local -a prefs=(--accept-routes=false --netfilter-mode=off --ssh=false --auto-update=false)
-    for _ in {1..15}; do
-        backend=$(state || true)
-        case "$backend" in
-            ""|NoState) sleep 1; continue ;;
-            NeedsLogin) prefs+=(--shields-up=true --hostname=ucg-fiber) ;;
-        esac
-        ts set "${prefs[@]}"
-        return
-    done
-    die 'Could not apply initial Tailscale settings'
+# Copy a stopped server only. Its database, keys and certificates belong together.
+hs_backup() { tar -C "$D/hs" -cf "$1" .; }
+hs_restore() {
+    local dir old=''
+    # A power cut can leave these behind. The archive is still the source.
+    rm -rf -- "$D"/hs-new.* "$D"/hs-old.*
+    dir=$(mktemp -d "$D/hs-new.XXXXXXXX")
+    tar -C "$dir" -xf "$1"
+    [[ -s $dir/db.sqlite ]] || die 'Invalid Headscale backup'
+    if [[ -d $D/hs && ! -L $D/hs ]]; then
+        old=$(mktemp -d "$D/hs-old.XXXXXXXX")
+        mv -T "$D/hs" "$old"
+    fi
+    mv -T "$dir" "$D/hs"
+    if [[ -n $old ]]; then rm -r -- "$old"; fi
 }
 check() {
     if [[ $TEST = 1 ]]; then
@@ -460,9 +463,9 @@ check() {
                 fi
             done
         fi
-        if has_ts; then
+        if has_hs; then
             backend=$(state || true)
-            [[ $backend =~ ^(Running|NeedsLogin|NeedsMachineAuth|Stopped)$ ]] || ok=no
+            [[ $backend =~ ^(Running|NotConfigured)$ ]] || ok=no
         fi
         if has_ag; then
             http=$(curl -q -s --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTTP_PORT/control/status" || true)
@@ -477,7 +480,7 @@ check() {
                 panel_ready || { echo 'HTTPS dashboard failed to start' >&2; return 1; }
             fi
             if has_ag; then log "AdGuard Home · DNS blocking verified over UDP and TCP · private dashboard HTTP 401"; fi
-            if has_ts; then log "Tailscale · $backend"; fi
+            if has_hs; then log "Headscale · $backend"; fi
             if has_ag && [[ $C == "$D/current" && ( -f $D/scope || -f $D/lan.json ) ]]; then wait_rules || return 1; fi
             return 0
         fi
@@ -485,7 +488,7 @@ check() {
     done
     local detail=''
     if has_ag; then detail+=" · dashboard $http"; fi
-    if has_ts; then detail+=" · Tailscale $backend"; fi
+    if has_hs; then detail+=" · Headscale $backend"; fi
     echo "Check failed ($APPS)$detail. Check journalctl." >&2
     return 1
 }
@@ -540,13 +543,13 @@ show() {
         log "Selective DNS configured for $(cat "$D/scope")"
     fi
     check
-    if has_ts && [[ -f $C/ts_options.py ]] && command -v python3 >/dev/null; then
-        python3 -IB "$C/ts_options.py" report || log 'Cannot read public node preferences.'
+    if has_hs && [[ -f $C/hs_options.py ]] && command -v python3 >/dev/null; then
+        python3 -IB "$C/hs_options.py" report || log 'Cannot read the Headscale settings.'
     fi
     if updates_needed; then
         log "Updates every 24 hours · $(systemctl is-active "$UPD" || true)"
         python3 -IB "$C/updates.py" manager-status || true
-        if has_ag || has_ts; then python3 -IB "$C/updates.py" status || true; fi
+        if has_ag || has_hs; then python3 -IB "$C/updates.py" status || true; fi
     else log 'Automatic updates off · store and all apps'; fi
     if [[ "+$APPS+" == *+movistar+* ]]; then
         log "Movistar · $(python3 -IB "$C/local/movistar.py" mode)"
@@ -665,7 +668,7 @@ dns_off() {
 trial() {
     # This branch runs inside a time-limited, transient systemd unit.
     C=$PWD
-    SOCK=$PWD/ts.sock
+    SOCK=$PWD/hs.sock
     # UniFi creates unaddressed VTI tunnel placeholders, even in a fresh netns.
     [[ $(ip -o link show up | awk -F': ' '{print $2}') == lo ]] || die 'Only the loopback interface should be up'
     [[ -z $(ip -o addr show scope global) && -z $(ip -4 route) && -z $(ip -6 route show default) ]] || die 'Missing network isolation'
@@ -679,9 +682,10 @@ trial() {
         "$C/AdGuardHome" -c "$PWD/agh/AdGuardHome.yaml" -w "$PWD/agh" --no-check-update >agh.log 2>&1 &
         apid=$!
     fi
-    if has_ts; then
-        mkdir ts
-        "$C/tailscaled" --state="$PWD/ts/state" --statedir="$PWD/ts" --socket="$SOCK" --port=0 --tun=userspace-networking --no-logs-no-support >ts.log 2>&1 &
+    if has_hs; then
+        mkdir hs
+        python3 -IB "$C/hs_options.py" prepare "$PWD/hs" "$PWD"
+        "$C/headscale" serve --config "$PWD/headscale.json" >hs.log 2>&1 &
         tpid=$!
     fi
     check
@@ -689,12 +693,11 @@ trial() {
         if ! dns_check udp allow c000027b || ! dns_check tcp allow c000027b; then die 'Positive DNS test failed'; fi
         log 'Local DNS response 192.0.2.123 verified (UDP/TCP)'
     fi
-    if has_ts; then
-        ts set --accept-routes=false --netfilter-mode=off --shields-up=true --ssh=false --hostname=ucg-fiber --auto-update=false
-        [[ $(state) = NeedsLogin ]] || die 'Expected a new, unauthenticated node'
+    if has_hs; then
+        [[ $(state) = NotConfigured ]] || die 'Expected a new server without public access'
     fi
     [[ -z $(ip route show) ]] || die 'Routes detected in temporary network'
-    log 'Test complete without registration or LAN rules'
+    log 'Test complete without public access or LAN rules'
 }
 
 panel_ready() {
@@ -756,13 +759,13 @@ place() {
         install -m "$perm" "$file" "$dst"
     fi
 }
-wait_connected() {
+wait_headscale() {
     local i
     for i in {1..30}; do
         if [[ $(state || true) == Running ]]; then return 0; fi
         sleep 1
     done
-    die 'Tailscale did not reconnect. Check node status.'
+    die 'Headscale did not return with its public address. Check the service.'
 }
 adaptive_memory() {
     [[ $TEST = 0 ]] && grep -Fxq '# adaptive-adguard-memory-v1' "$C/adguard.service"
@@ -783,7 +786,7 @@ $SIG
 [Unit]
 Description=UniFi App Store offline recovery
 RequiresMountsFor=$D
-After=network.target ubnt-dpkg-restore.service $AG $TS
+After=network.target ubnt-dpkg-restore.service $AG $HS
 ConditionPathExists=$D/enabled
 
 [Service]
@@ -899,10 +902,11 @@ startup_check() {
             verify_files lan.py dns.service
             if [[ -f $D/scope ]]; then die 'Review legacy DNS networks before enabling redirection'; fi
             ;;
-        tailscale)
-            has_ts || die 'Tailscale is not selected'
-            verify_files tailscale tailscaled tailscale.service ts_options.py
-            check_ts_conflict
+        headscale)
+            has_hs || die 'Headscale is not selected'
+            verify_files headscale headscale.service hs_options.py derp.map
+            [[ -d $D/hs && ! -L $D/hs ]] || die 'Missing Headscale data'
+            check_hs_conflict
             ;;
         updates)
             verify_files updates.py updates.service ui/compat.py
@@ -922,7 +926,7 @@ restore_units() {
     for key in "${EXTRAS[@]}"; do
         place "$C/local/$key.service" "$UNITS/ucgf-app-$key.service" 644
     done
-    if has_ts; then place "$C/tailscale.service" "$UNITS/$TS" 644; fi
+    if has_hs; then place "$C/headscale.service" "$UNITS/$HS" 644; fi
     if [[ $TEST = 0 && -f $C/updates.service ]] && updates_needed; then
         place "$C/updates.service" "$UNITS/$UPD" 644
     fi
@@ -939,7 +943,7 @@ restore_units() {
     if [[ $TEST = 0 ]]; then install_recovery; fi
     systemctl daemon-reload
     if [[ $TEST = 1 ]]; then
-        systemctl start "$AG" "$TS"
+        systemctl start "$AG" "$HS"
         systemctl start "$WEB.socket" "$WEB.service"
         panel_status
         return
@@ -990,7 +994,7 @@ remove_units() {
     local name
     local names=()
     if has_ag; then names+=("$WEB.socket" "$WEB.service" "$LAN" "$AG"); fi
-    if has_ts; then names+=("$TS"); fi
+    if has_hs; then names+=("$HS"); fi
     if [[ $TEST = 0 ]]; then names=("$UPD" "${names[@]}" "${EXTRA_UNITS[@]}"); fi
     for name in "${names[@]}"; do
         if owned "$UNITS/$name"; then
@@ -1108,8 +1112,8 @@ update_scope() {
     else return 0; fi
     case "$scope" in
         adguard) has_ag || die 'Missing AdGuard service' ;;
-        tailscale) has_ts || die 'Missing Tailscale service' ;;
-        both) has_ag && has_ts || die 'Missing vendor services' ;;
+        headscale) has_hs || die 'Missing Headscale service' ;;
+        both) has_ag && has_hs || die 'Missing vendor services' ;;
         *) die 'Invalid update record' ;;
     esac
     APPS=$scope
@@ -1123,9 +1127,9 @@ select_restarts() {
     [[ $1 != @all && $1 != @none ]] || return 0
     APPS=$1
     parse_apps
-    if [[ $original == both ]]; then original=adguard+tailscale; fi
+    if [[ $original == both ]]; then original=adguard+headscale; fi
     if has_ag; then [[ "+$original+" == *+adguard+* ]] || die 'Unexpected AdGuard restart'; fi
-    if has_ts; then [[ "+$original+" == *+tailscale+* ]] || die 'Unexpected Tailscale restart'; fi
+    if has_hs; then [[ "+$original+" == *+headscale+* ]] || die 'Unexpected Headscale restart'; fi
     for key in "${EXTRAS[@]}"; do
         [[ "+$original+" == *"+$key+"* ]] || die 'Unexpected network app restart'
     done
@@ -1228,8 +1232,12 @@ restore_previous() {
     link_release "$prev"
     if [[ $restart != @none ]]; then
         if has_ag; then cp -p "$backup/before.yaml" "$D/agh/AdGuardHome.yaml"; fi
-        if has_ts && [[ $backup == "$D/pending" && -f $backup/ts.state ]]; then
-            cp -p "$backup/ts.state" "$D/ts/tailscaled.state"
+        if has_hs && [[ $backup == "$D/pending" && -f $backup/hs.tar ]]; then
+            hs_restore "$backup/hs.tar"
+        elif has_hs && [[ $backup == "$D" && -f $D/before-hs.tar ]] && ! cmp -s "$D/$failed/headscale" "$C/headscale"; then
+            # An older server cannot open a database migrated by a newer one.
+            hs_restore "$D/before-hs.tar"
+            log 'Headscale data restored from before its update. Check devices added since then.'
         fi
     fi
     if [[ $backup == "$D/pending" && ${2:-} != live ]]; then
@@ -1252,14 +1260,14 @@ restore_previous() {
         # second interruption must never leave a half-empty pending folder.
         finished=$(mktemp -d "$D/snapshot.XXXXXXXX")
         mv -T "$backup" "$finished"
-        rm -f "$finished/previous" "$finished/before.yaml" "$finished/ts.state" "$finished/vendor" "$finished/restarts"
+        rm -f "$finished/previous" "$finished/before.yaml" "$finished/hs.tar" "$finished/.hs.tmp" "$finished/vendor" "$finished/restarts"
         rmdir "$finished"
         if [[ $staged =~ ^rel\.[a-zA-Z0-9]+$ && $staged != "$prev" && $staged != "$failed" &&
               $staged != "$fallback" && ! -L $D/$staged ]] && owned "$D/$staged/manage"; then
             rm -r -- "${D:?}/${staged:?}"
         fi
     else
-        rm -f "$backup/previous" "$backup/before.yaml" "$backup/previous-vendor" "$backup/previous-restarts"
+        rm -f "$backup/previous" "$backup/before.yaml" "$backup/before-hs.tar" "$backup/previous-vendor" "$backup/previous-restarts"
     fi
     if [[ $failed != "$prev" && $failed =~ ^rel\.[a-zA-Z0-9]+$ && ! -L $D/$failed && -f $D/$failed/SHA256SUMS ]]; then
         rm -r -- "${D:?}/${failed:?}"
@@ -1310,9 +1318,9 @@ addition_paths() {
         movistar)
             NEW_FILES=(apps/movistar.json)
             NEW_UNITS=(ucgf-app-movistar.service) ;;
-        tailscale)
-            NEW_FILES=(ts)
-            NEW_UNITS=("$TS") ;;
+        headscale)
+            NEW_FILES=(hs)
+            NEW_UNITS=("$HS") ;;
         *)
             [[ $1 =~ ^[a-z][a-z0-9_]*$ && " ${LOCAL_KEYS[*]} " == *" $1 "* ]] || die 'Unknown app'
             NEW_FILES=("apps/$1.json")
@@ -1330,7 +1338,7 @@ undo_addition() {
        ( $(readlink "$C") == "$old" || $(readlink "$C") == "$candidate" ) ]] || die 'Invalid app recovery record'
     verify_release "$D/$old"
     load_apps "$D/$old"
-    [[ $APPS != both || ( $app != adguard && $app != tailscale ) ]] || die 'App already in backup'
+    [[ $APPS != both || ( $app != adguard && $app != headscale ) ]] || die 'App already in backup'
     [[ "+$APPS+" != *"+$app+"* ]] || die 'App already in backup'
     addition_paths "$app"
     log "Restoring the installation before adding $app"
@@ -1396,7 +1404,7 @@ add_application() {
     mv -T "$snapshot" "$D/pending"
     trap 'if [[ $? != 0 && -f $D/pending/addition ]]; then undo_addition; fi' EXIT
     if has_ag; then initialize_adguard
-    elif has_ts; then mkdir "$D/ts"
+    elif has_hs; then mkdir "$D/hs"
     else
         mkdir -p "$D/apps"
         mv "init-$app.json" "$D/apps/$app.json"
@@ -1451,35 +1459,11 @@ initialize_adguard() {
 }
 
 check_legacy_filter() {
-    # Never carry a running redirect into a release without its supervisor.
-    # Older automatic updaters pass a release name, never the consent flag.
+    # Only releases with the Tailscale client could install this redirect.
+    # They cannot be updated in place, so keep an unexpected one untouched.
     local service=ucgf-tsdns.service config=$D/tsdns.json
-    if [[ ! -e $config && ! -L $config && ! -e $UNITS/$service && ! -L $UNITS/$service ]]; then
-        [[ -z $1 ]] || die 'Legacy filter changed. Reopen the menu.'
-        return
-    fi
-    [[ $1 == retire-filter ]] ||
-        die 'A legacy gateway DNS redirect is still installed. Use the new installer and choose Updates → Update and keep selected apps and data.'
-    has_ag && has_ts && [[ -f $config && ! -L $config && -f $C/tsdns.py && ! -L $C/tsdns.py ]] &&
-        owned "$UNITS/$TS" && owned "$UNITS/$service" && cmp -s "$UNITS/$service" "$C/tsdns.service" ||
-        die 'Legacy filter files changed. Check the previous installation.'
-    local key
-    for key in tsdns.py tsdns.service tailscale.service; do
-        grep -Fxq "$(sha256sum "$C/$key" | cut -d' ' -f1)  $key" "$C/SHA256SUMS" ||
-            die 'Unverified legacy component. Update canceled.'
-    done
-    # The verified previous release generated this service. Do not overwrite
-    # a modified unit or call the old restart hook that also changed node prefs.
-    if ! cmp -s "$UNITS/$TS" "$C/tailscale.service"; then
-        python3 -IB "$C/tsdns.py" unit | cmp -s - "$UNITS/$TS" ||
-            die 'Tailscale service changed. Update canceled.'
-    fi
-    systemctl --quiet disable --now "$service"
-    python3 -IB "$C/tsdns.py" clear
-    place "$C/tailscale.service" "$UNITS/$TS" 644
-    rm -- "$UNITS/$service" "$config"
-    systemctl daemon-reload
-    log 'Old gateway redirect removed. Remote clients may now use UniFi DNS.'
+    if [[ ! -e $config && ! -L $config && ! -e $UNITS/$service && ! -L $UNITS/$service && -z $1 ]]; then return 0; fi
+    die 'A legacy gateway DNS redirect is still installed. Remove it with the original UniFi App Store first.'
 }
 
 # Reuse only verified, unchanged executables from the active release.
@@ -1498,10 +1482,10 @@ stage_binary() {
 }
 
 deploy() {
-    local key mode=$1 rel old='' seed snapshot baseline='' ts_before='' updated restart=@all
+    local key mode=$1 rel old='' seed snapshot baseline='' hs_before='' updated restart=@all
     local vendor=${4:-} full_selection=$APPS save_ag=no
     if [[ -n $vendor ]]; then
-        [[ $mode == update && ( $vendor == adguard || $vendor == tailscale || $vendor == both ) && -n ${2:-} && -z ${3:-} ]] && marked ||
+        [[ $mode == update && ( $vendor == adguard || $vendor == headscale || $vendor == both ) && -n ${2:-} && -z ${3:-} ]] && marked ||
             die 'Invalid app update request'
         # Determine scope from the verified differences, never from a caller's app ID.
         APPS=$(python3 -IB ./updates.py vendor-scope)
@@ -1535,7 +1519,7 @@ deploy() {
                 if [[ $key == stopliga ]]; then mkdir -m 700 "$D/stopliga"; fi
             done
         fi
-        if has_ts; then mkdir "$D/ts"; fi
+        if has_hs; then mkdir "$D/hs"; fi
         if has_ag; then initialize_adguard; fi
         # Only the public catalog can be maintained by a public release.
         if [[ $TEST = 0 ]] && (( ${#LOCAL_KEYS[@]} == 0 )); then
@@ -1577,7 +1561,7 @@ deploy() {
             fi
         fi
         baseline=$(connectivity)
-        if has_ts; then ts_before=$(state || true); fi
+        if has_hs; then hs_before=$(state || true); fi
         if has_ag; then save_ag=yes; fi
         select_restarts "$restart"
     fi
@@ -1590,9 +1574,9 @@ deploy() {
     cp -p architecture components on-boot versions manage SHA256SUMS updates.py updates.service "$rel/"
     cp -p open abrir "$rel/"
     cp -a ui "$rel/"
-    local preserve_panel=no preserve_ts=no
+    local preserve_panel=no preserve_hs=no
     if [[ $restart == @none ]] || ! has_ag; then preserve_panel=yes; fi
-    if [[ $restart == @none ]] || ! has_ts; then preserve_ts=yes; fi
+    if [[ $restart == @none ]] || ! has_hs; then preserve_hs=yes; fi
     (
         APPS=$full_selection
         parse_apps
@@ -1611,10 +1595,9 @@ deploy() {
                 stage_binary ucg-helper no "$rel"
             fi
         fi
-        if has_ts; then
-            stage_binary tailscale "$preserve_ts" "$rel"
-            stage_binary tailscaled "$preserve_ts" "$rel"
-            cp -p tailscale.service ts_options.py "$rel/"
+        if has_hs; then
+            stage_binary headscale "$preserve_hs" "$rel"
+            cp -p headscale.service hs_options.py derp.map "$rel/"
         fi
     )
     verify_release "$rel"
@@ -1634,7 +1617,11 @@ deploy() {
         trap 'if [[ $? != 0 ]]; then log "Restoring previous release"; load_apps "$C"; restore_previous "$D/pending" live; fi' EXIT
         if [[ $restart != @none ]]; then
             halt_pair
-            if has_ts && [[ -f $D/ts/tailscaled.state ]]; then cp -p "$D/ts/tailscaled.state" "$D/pending/ts.state"; fi
+            if has_hs && [[ -s $D/hs/db.sqlite ]]; then
+                # Rename a complete copy. Recovery never sees a partial archive.
+                hs_backup "$D/pending/.hs.tmp"
+                mv -f "$D/pending/.hs.tmp" "$D/pending/hs.tar"
+            fi
         fi
     fi
     link_release "${rel##*/}"
@@ -1665,7 +1652,7 @@ deploy() {
     check
     if [[ $mode == install && $TEST == 0 ]]; then wait_lists; fi
     if [[ $mode == update ]]; then
-        if [[ $ts_before == Running ]]; then wait_connected; fi
+        if [[ $hs_before == Running ]]; then wait_headscale; fi
         updated=$(connectivity)
         local bcloud bweb broutes bdns newcloud newweb newroutes newdns
         read -r bcloud bweb broutes bdns <<< "$baseline"
@@ -1676,6 +1663,10 @@ deploy() {
             cp -p "$D/pending/before.yaml" "$D/.before.tmp"
             mv -f "$D/.before.tmp" "$D/before.yaml"
         fi
+        if [[ -f $D/pending/hs.tar ]]; then
+            ln -f "$D/pending/hs.tar" "$D/.before-hs.tmp"
+            mv -f "$D/.before-hs.tmp" "$D/before-hs.tar"
+        else rm -f "$D/before-hs.tar"; fi
         cp -p "$D/pending/previous" "$D/.previous.tmp"
         mv -f "$D/.previous.tmp" "$D/previous"
         if [[ -n $vendor ]]; then
@@ -1688,7 +1679,7 @@ deploy() {
         else rm -f "$D/previous-restarts"; fi
         mv -T "$D/pending" "$snapshot"
         trap - EXIT
-        rm -f "$snapshot/previous" "$snapshot/before.yaml" "$snapshot/ts.state" "$snapshot/vendor" "$snapshot/restarts"
+        rm -f "$snapshot/previous" "$snapshot/before.yaml" "$snapshot/hs.tar" "$snapshot/vendor" "$snapshot/restarts"
         rmdir "$snapshot"
     fi
     trap - EXIT
@@ -1742,7 +1733,7 @@ finish_removal() {
        ( $(readlink "$C") == "$old" || $(readlink "$C") == "$rel" ) ]] || die 'Invalid removal record'
     verify_release "$D/$rel"
     load_apps "$D/$rel"
-    [[ "+$APPS+" != *"+$app+"* && ( $APPS != both || ( $app != adguard && $app != tailscale ) ) ]] || die 'Unexpected remaining apps'
+    [[ "+$APPS+" != *"+$app+"* && ( $APPS != both || ( $app != adguard && $app != headscale ) ) ]] || die 'Unexpected remaining apps'
     addition_paths "$app"
     [[ ! -L $D/apps ]] || die 'Invalid app directory'
     if [[ $app == adguard ]]; then
@@ -1766,6 +1757,7 @@ finish_removal() {
     # the transaction after the selected app has already been removed.
     rm -f -- "$D/previous" "$D/previous-vendor" "$D/previous-restarts"
     if [[ $app == adguard ]]; then rm -f -- "$D/before.yaml" "$D/validated-adguard.json"; fi
+    if [[ $app == headscale ]]; then rm -f -- "$D/before-hs.tar"; fi
     for path in "${NEW_FILES[@]}"; do
         if [[ -e $D/$path || -L $D/$path ]]; then rm -r -- "${D:?}/${path:?}"; fi
     done
@@ -1831,7 +1823,7 @@ case "${1:-}" in
     trial|exercise|install|add|update|trial-worker) load_apps "$PWD" ;;
     doctor) APPS=${2:-both}; parse_apps ;;
     recover|startup) if marked; then load_apps "$C"; fi ;;
-    ts-policy|isolated-net|isolated-check) load_apps "${0%/*}" ;;
+    isolated-net|isolated-check) load_apps "${0%/*}" ;;
     *)
         if marked; then
             load_apps "$C"
@@ -1844,7 +1836,7 @@ case "${1:-}" in
         fi ;;
 esac
 case "${1:-}" in
-    login|routes|ts-options|ts-info|ts-check|ts-pause|ts-resume|ts-policy) has_ts || die 'Tailscale is not installed' ;;
+    hs-*) has_hs || die 'Headscale is not installed' ;;
     dns-on|dns-off|lan-on|lan-preview|watch|clear|edit-dns|panel-set|check-lan)
         has_ag || die 'AdGuard is not installed'
         APPS=adguard; parse_apps ;;
@@ -1936,10 +1928,7 @@ case "${1:-}" in
         check
         dns_check udp allow c000027b
         dns_check tcp allow c000027b
-        [[ $(state) = NeedsLogin ]] || die 'Invalid test state' ;;
-    ts-policy)
-        C=${0%/*}; SOCK=${RUNTIME_DIRECTORY:-/run/ucg-fiber}/ts.sock
-        ts_policy ;;
+        [[ $(state) = NotConfigured ]] || die 'Invalid test state' ;;
     edit-dns) lock; edit_dns "${@:2}" ;;
     remove-app) lock; remove_app "$2" "$3" ;;
     add) lock; add_application ;;
@@ -2001,20 +1990,14 @@ case "${1:-}" in
         if has_ag; then check_addresses "$D"; fi
         restore_previous ;;
     uninstall|purge) lock; check_units; uninstall "$1" ;;
-    login)
-        lock; platform
-        [[ $(state) == NeedsLogin ]] || die 'Node already linked or not ready. Check status.'
-        [[ ${2:-ucg-fiber} =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die 'Invalid node name'
-        ts up --accept-routes=false --netfilter-mode=off --shields-up=true --ssh=false \
-            --hostname="${2:-ucg-fiber}" --advertise-exit-node=false --advertise-routes= --timeout=15m
-        ts set --auto-update=false ;;
-    ts-info|ts-check)
+    hs-info|hs-check)
         need python3
-        python3 -IB "$C/ts_options.py" "$1" ;;
-    routes|ts-options|ts-pause|ts-resume)
+        python3 -IB "$C/hs_options.py" "$1" ;;
+    hs-options|hs-off|hs-user|hs-key|hs-register|hs-routes|hs-remove)
         lock; platform
         need python3
-        python3 -IB "$C/ts_options.py" "$@" ;;
+        [[ -f $D/enabled && ! -e $D/pending ]] || die 'Repair the installation before changing Headscale'
+        python3 -IB "$C/hs_options.py" "$@" ;;
     dns-on) lock; platform; lan_on "$2=$3" ;;
     dns-off) lock; dns_off ;;
     watch) watch ;;

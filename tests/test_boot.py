@@ -204,7 +204,7 @@ ip() {
             current=root/'current'
             current.mkdir()
             (root/'owner').write_text('# ucg-fiber-tools v1\n')
-            (current/'components').write_text('adguard+stopliga+tailscale\n')
+            (current/'components').write_text('adguard+headscale+stopliga\n')
             fake_ip=r'''
 ip() {
     if [[ $1 == -4 ]]; then
@@ -317,7 +317,7 @@ mkdir units ui
 ARCH=arm64
 echo arm64 > architecture
 touch on-boot versions manage SHA256SUMS updates.py updates.service open abrir
-touch tailscale tailscaled tailscale.service ts_options.py
+touch headscale headscale.service hs_options.py derp.map
 touch adguard.service dns.service panel.service panel.socket lan.py ucg-helper
 printf '#!/bin/sh\nexit 0\n' > AdGuardHome
 chmod +x AdGuardHome
@@ -371,7 +371,7 @@ fi
             with self.subTest(app=app):
                 self.check_script('APPS='+app+'; FAIL=no\n'+script)
         self.check_script('APPS=both; TEST=1; FAIL=no\n'+script)
-        failure=self.check_script('APPS=tailscale; FAIL=yes\n'+script,False)
+        failure=self.check_script('APPS=headscale; FAIL=yes\n'+script,False)
         self.assertIn('automatic update service did not start',failure)
         self.assertIn('rollback',failure)
 
@@ -379,19 +379,19 @@ fi
         self.check_script(r'''
 mkdir "$C"
 touch "$D/autoupdate"
-APPS=tailscale
+APPS=headscale
 echo movistar > "$C/components"
 if updates_needed; then exit 91; fi
 touch "$D/manager-auto"
 updates_needed
 APPS=movistar
-echo movistar+tailscale > "$C/components"
+echo headscale+movistar > "$C/components"
 updates_needed
 [[ $APPS == movistar ]]
 rm "$D/autoupdate"
 touch "$D/manager-auto"
 if updates_needed; then exit 91; fi
-echo tailscale > "$C/components"
+echo headscale > "$C/components"
 if updates_needed; then exit 91; fi
 touch "$D/autoupdate"
 updates_needed
@@ -426,7 +426,7 @@ touch "$D/autoupdate" "$D/manager-auto"
 echo 10.77.0.1/24 > "$D/address"
 lan_records(){ echo "br5 10.78.0.1/24"; }
 recover_adguard(){ check_addresses "$D"; echo unsafe; }
-recover_tailscale(){ echo vpn; }
+recover_headscale(){ echo vpn; }
 recover_filter(){ return 1; }
 EXTRAS=(summary)
 recover
@@ -448,12 +448,12 @@ recover
         self.assertIn('healthy',out)
         self.assertIn('definition',out)
         self.assertNotIn('updates',out)
-        self.assertNotIn('Tailscale',out)
+        self.assertNotIn('Headscale',out)
 
     def test_interrupted_operation_finishes_before_reconciliation(self):
         for op,marker in (('previous','rollback'),('addition','undo'),('removal','finish')):
             out=self.check_script('''
-APPS=tailscale
+APPS=headscale
 mkdir "$D/pending"
 echo rel.old > "$D/pending/previous"
 echo rel.test > "$D/pending/'''+op+'''"
@@ -474,12 +474,12 @@ recover
 
     def test_missing_identity_is_not_recreated_by_recovery(self):
         out=self.check_script('''
-APPS=tailscale
+APPS=headscale
 verify_files(){ :; }
-check_ts_conflict(){ :; }
+check_hs_conflict(){ :; }
 recover
 ''',False)
-        self.assertIn('Missing Tailscale state',out)
+        self.assertIn('Missing Headscale data',out)
         self.assertNotIn('AdGuard',out)
 
     def test_address_inventory_is_per_check_and_rejects_ambiguous_or_missing_lans(self):

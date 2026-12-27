@@ -1,0 +1,32 @@
+# ucg-fiber-tools v1
+[Unit]
+RequiresMountsFor=/data/ucg-fiber
+Description=Headscale control server (UniFi App Store)
+After=network.target ubnt-dpkg-restore.service
+StartLimitIntervalSec=0
+
+[Service]
+# ubnt-device-info checks /etc writability. Run only the version check outside ProtectSystem.
+ExecCondition=+/data/ucg-fiber/current/manage startup headscale
+Type=simple
+WorkingDirectory=/data/ucg-fiber/hs
+# Render the settings on each start. Without internet, use the bundled relay map.
+ExecStartPre=/usr/bin/python3 -IB /data/ucg-fiber/current/hs_options.py prepare /data/ucg-fiber/hs /run/ucg-fiber
+ExecStart=/data/ucg-fiber/current/headscale serve --config /run/ucg-fiber/headscale.json
+RuntimeDirectory=ucg-fiber
+RuntimeDirectoryMode=0700
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=30s
+UMask=0077
+MemoryMax=256M
+Environment=GOMEMLIMIT=180MiB
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/data/ucg-fiber/hs /run/ucg-fiber
+
+[Install]
+WantedBy=multi-user.target

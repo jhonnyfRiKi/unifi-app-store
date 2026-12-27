@@ -30,20 +30,12 @@ class NetworkTests(unittest.TestCase):
             with self.subTest(addr=addr), self.assertRaises(ValueError):
                 ucg.lan(addr)
 
-    def test_announcements(self):
-        self.assertEqual(ucg.advertised([]), "")
-        self.assertEqual(ucg.advertised(["10.2.0.0/24", "172.16.0.1/32"]),
-                         "10.2.0.0/24,172.16.0.1/32")
-        for addr in ("10.2.0.5/24", "1.1.1.1", "0.0.0.0/0", "10.0.0.0/8"):
-            with self.subTest(addr=addr), self.assertRaises(ValueError):
-                ucg.advertised([addr])
-
     def test_reject_before_ssh(self):
         with patch.object(ucg.sp, "run") as run:
-            for args in (["routes", "--exit-node"],
-                         ["routes", "--subnet", "10.1.0.0/24"],
-                         ["--host", "1.1.1.1", "doctor"],
-                         ["login", "--hostname", "Router;foo"],
+            for args in (["--host", "1.1.1.1", "doctor"],
+                         ["hs-options", "--url", "http://vpn.example.com", "--address", "192.168.1.1"],
+                         ["hs-options", "--url", "https://vpn.example.com;id", "--address", "192.168.1.1"],
+                         ["hs-options", "--url", "https://vpn.example.com", "--address", "203.0.113.4"],
                          ["install", "--panel-from", "192.168.1.15"],
                          ["install", "--local-dns"],
                          ["install", "--lan", "10.55.1.1/24", "--panel-from", "10.55.1.2"],
@@ -79,9 +71,9 @@ class NetworkTests(unittest.TestCase):
             self.assertIn("127.0.0.1:13000:127.0.0.1:13000", argv)
             self.assertIn("ExitOnForwardFailure=yes", argv)
 
-    def test_tailscale_userspace(self):
-        unit = (ucg.GATEWAY / "tailscale.service").read_text()
-        self.assertIn("--tun=userspace-networking", unit)
+    def test_headscale_has_no_privileges(self):
+        unit = (ucg.GATEWAY / "headscale.service").read_text()
+        self.assertIn("\nProtectSystem=strict\n", unit)
         self.assertIn("\nCapabilityBoundingSet=\n", unit)
         self.assertNotIn("CAP_NET_ADMIN", unit)
 
@@ -109,15 +101,6 @@ class NetworkTests(unittest.TestCase):
         script = (ucg.GATEWAY / "exercise").read_text()
         for token in ("PrivateNetwork=yes", "RuntimeMaxSec", "uninstall purge", "UNITS=/run/systemd/system"):
             self.assertIn(token, script)
-
-    def test_tailscale_arguments(self):
-        with patch.object(ucg, "execute") as execute:
-            ucg.main(["login", "--hostname", "test-router"])
-            self.assertEqual(execute.call_args.args[2], ["test-router"])
-            ucg.main(["routes", "--subnet", "10.4.0.0/24", "--exit-node", "--allow-incoming"])
-            self.assertEqual(execute.call_args.args[2], ["10.4.0.0/24", "true"])
-            ucg.main(["routes"])
-            self.assertEqual(execute.call_args.args[2], ["", "false"])
 
     def test_dns_rules_follow_adguard_process_exit(self):
         # Both the single-scope and multi-LAN conditions are valid systemd keys.
@@ -192,7 +175,7 @@ class BundleTests(unittest.TestCase):
                     m.type = kind
                     t.addfile(m, io.BytesIO())
                 pin = hashlib.sha256(pkg.read_bytes()).hexdigest()
-                sources = {pkg.name: ("https://unused.invalid", pin, {"tailscale": "fake"})}
+                sources = {pkg.name: ("https://unused.invalid", pin, {"headscale": "fake"})}
                 with patch.object(ucg, "CACHE", base), patch.object(ucg, "SOURCES", sources):
                     with self.assertRaises(ValueError):
                         ucg.package(base / "out.tgz")

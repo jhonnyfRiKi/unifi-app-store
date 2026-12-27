@@ -115,9 +115,9 @@ class Access(unittest.TestCase):
                 w.maintenance(ssh,Mock(),self.f,str(A.ip),offline)
                 execute.assert_called_once_with(ssh,"panel-set",(hashlib.sha256(RAW).hexdigest(),NEW))
 
-    def test_no_panel_action_for_tailscale_or_previous_version(self):
+    def test_no_panel_action_for_headscale_or_previous_version(self):
         for f in (Facts.parse(REPORT.replace("PANEL_ACCESS=1","PANEL_ACCESS=0")),
-                  Facts.parse(REPORT.replace("APPS=adguard","APPS=tailscale"))):
+                  Facts.parse(REPORT.replace("APPS=adguard","APPS=headscale"))):
             with patch.object(w.selector,"catalog",return_value=f.apps),patch.object(w,"choice",return_value=1) as choose:
                 w.maintenance_choice(f,False,False)
                 self.assertNotIn("Change dashboard access",choose.call_args.args[1])

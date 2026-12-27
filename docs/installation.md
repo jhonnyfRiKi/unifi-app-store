@@ -9,7 +9,7 @@ Back up UniFi first. On your local network, open **UniFi Network → Devices →
 Paste the [installer](../install.sh) command on the **gateway** and press **Enter**.
 
 ```sh
-( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.7.10/install.sh) && bash -c "$installer" )
+( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jhonnyfRiKi/unifi-app-store/v1.8.0/install.sh) && bash -c "$installer" )
 ```
 
 If the line ends before `"$installer" )`, press **Ctrl+C** and paste it again.
@@ -29,9 +29,9 @@ Use **↑ ↓** and **Enter**. Choose **Available** to install or **Installed** 
 
 ![Choose networks for DNS filtering](screenshots/adguard.png)
 
-### Tailscale
+### Headscale
 
-Choose **Leave unlinked** or **Link after setup**. Leave network sharing and the exit node off for a first test. [See the options](tailscale.md).
+Choose **Later** to install the server without a public address. Choose **Set it up now** if your domain already points to the gateway. [Prepare the domain and port](headscale.md#before-you-start).
 
 ### Movistar Triple VLAN
 
@@ -51,7 +51,7 @@ The store and all installed apps update automatically every 24 hours. [One switc
 
 ![Review before installing](screenshots/review.png)
 
-**Tailscale** — Open the private link, sign in and choose **Check connection**. [Check approvals](tailscale.md#check-approvals).
+**Headscale** — Create the port forward shown on screen and choose **Check public address**. Then [add your devices](headscale.md#add-a-device).
 
 Run `unifistore` on the gateway to [reopen the menu](maintenance.md) later.
 

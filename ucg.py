@@ -20,15 +20,15 @@ import subprocess as sp
 import sys
 import tarfile
 import tempfile
-from compat import (AGH, TS, APP_TEMPLATES, NETWORK_APPS, REGISTRY, PRIVATE, PLATFORMS, Facts, advertised, artifacts, check_binary,
-                    choose_ports, lan, port, sha256_file, source, validate_lans)
+from compat import (AGH, HS, APP_TEMPLATES, NETWORK_APPS, REGISTRY, PRIVATE, PLATFORMS, Facts, artifacts, check_available,
+                    check_binary, choose_ports, lan, port, sha256_file, source, validate_lans)
 import panel_access
 from profile_import import load_profile, merge, enabled_ids
 
 ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / ".cache"
 GATEWAY = ROOT / "gateway"
-VERSION = "1.7.10"
+VERSION = "1.8.0"
 generated_password = None
 HELPER_SHA = PLATFORMS["arm64"].helper_digest
 FILTERS = [
@@ -67,7 +67,7 @@ def report(key, *parts, force=False):
     """Always show new or changed details and all error messages."""
     last = _shown.get()
     if not force and last and last.get('brief'):
-        if (key in ('local-panel','listeners','clients','filters','panel','memory','ts-default','planned')
+        if (key in ('local-panel','listeners','clients','filters','panel','memory','hs-default','planned')
                 or isinstance(key,tuple) and key[0]=='lan'):
             return
     if force or last is None or last.get(key) != parts:
@@ -78,7 +78,7 @@ def report(key, *parts, force=False):
 
 def selected_sources(arch, apps):
     selected_apps = REGISTRY.members(apps)
-    owners = {'AdGuardHome':'adguard', 'tailscale':'tailscale', 'tailscaled':'tailscale'}
+    owners = {'AdGuardHome':'adguard', 'headscale':'headscale'}
     selected = {}
     for key, artifact in sources_for(arch).items():
         app = {owners.get(binary) for binary in artifact[2]}
@@ -99,7 +99,7 @@ def dashboard_helper(arch):
     pin = PLATFORMS[arch].helper_digest
     cached = CACHE / name
     if not cached.exists():
-        url = f"https://raw.githubusercontent.com/jcastro/unifi-app-store/v{VERSION}/helper/{name}"
+        url = f"https://raw.githubusercontent.com/jhonnyfRiKi/unifi-app-store/v{VERSION}/helper/{name}"
         with tempfile.TemporaryDirectory(dir=CACHE) as d:
             temp = Path(d) / name
             sp.run(["curl", "-q", "--proto", "=https", "--proto-redir", "=https",
@@ -111,6 +111,7 @@ def dashboard_helper(arch):
 
 
 def fetch(arch="arm64", apps="both"):
+    check_available(arch, apps)
     sources = selected_sources(arch, apps)
     if not sources:
         return
@@ -448,11 +449,16 @@ def package(destination, initial=None, address=None, panel=None, lists=None, *,
                 raise ValueError(f"Incomplete executable · {name}")
             digest = binary.digest.hexdigest()
             if pin is not None and digest != pin:
-                raise ValueError("HTTPS helper checksum mismatch")
+                raise ValueError(f"Executable checksum mismatch · {name}")
             hashes.append(digest + "  " + name + "\n")
 
         for file, (_, pin, members) in selected_sources(arch, apps).items():
             verified(CACHE/file,pin)
+            if list(members.values()) == [""]:
+                # This project publishes the executable itself, without an archive.
+                with (CACHE/file).open("rb") as stream:
+                    add_executable(next(iter(members)), stream, os.fstat(stream.fileno()).st_size, pin)
+                continue
             expected_paths = {path.removeprefix("./"): name for name, path in members.items()}
             found = set()
             with tarfile.open(CACHE/file, mode="r|gz", bufsize=65536) as src:
@@ -475,9 +481,9 @@ def package(destination, initial=None, address=None, panel=None, lists=None, *,
             with dashboard_helper(arch).open("rb") as helper:
                 add_executable("ucg-helper", helper, os.fstat(helper.fileno()).st_size,
                                PLATFORMS[arch].helper_digest)
-        if 'tailscale' in selected:
-            files.extend(APP_TEMPLATES['tailscale'])
-            versions.append(f"Tailscale {TS}")
+        if 'headscale' in selected:
+            files.extend(APP_TEMPLATES['headscale'])
+            versions.append(f"Headscale {HS}")
         for key, version, body, unit, config_json in payload:
             versions.append(f"Local {key} {version}")
             add(f"local/{key}.py", body)
@@ -530,16 +536,37 @@ def transport(ssh,cmd):
     if not ssh:raise ValueError('Connection not configured')
     return [*ssh,shlex.join(cmd)]
 
-def ts_info(output):
+def hs_info(output):
+    """Accept only the documented fields. Names come from users and their devices."""
+    def check(ok):
+        if not ok:raise ValueError('Unrecognized Headscale response')
+    def label(value):
+        return isinstance(value,str) and len(value)<=80 and value.isprintable()
     obj=json.loads(output)
-    if (not isinstance(obj,dict) or set(obj)!={'state','hostname','incoming','exit_node','subnets','protected'}
-        or not isinstance(obj['hostname'],str) or not re.fullmatch('[a-z0-9-]{0,63}',obj['hostname'])
-        or not isinstance(obj['state'],str)
-        or obj['state'] not in ('Stopped','Starting','Running','NeedsMachineAuth','NeedsLogin','NoState')
-        or not isinstance(obj['subnets'],list) or not all(isinstance(s,str) for s in obj['subnets'])
-        or not all(type(obj[k]) is bool for k in ('incoming','exit_node','protected'))):
-        raise ValueError('Unrecognized node response')
-    advertised(obj['subnets'])
+    check(isinstance(obj,dict) and set(obj)=={'state','settings','users','nodes'}
+          and obj['state'] in ('Running','NotConfigured','Unavailable')
+          and isinstance(obj['users'],list) and isinstance(obj['nodes'],list))
+    if obj['settings'] is not None:
+        from gateway.hs_options import validate
+        check(validate(obj['settings'])==obj['settings'])
+    for user in obj['users']:
+        check(isinstance(user,dict) and set(user)=={'id','name'} and type(user['id']) is int and label(user['name']))
+    for node in obj['nodes']:
+        check(isinstance(node,dict) and set(node)=={'id','name','user','online','addresses','offered','approved'}
+              and type(node['id']) is int and type(node['online']) is bool
+              and label(node['name']) and label(node['user'])
+              and all(isinstance(node[k],list) for k in ('addresses','offered','approved')))
+        for address in node['addresses']:ipaddress.ip_address(address)
+        for route in (*node['offered'],*node['approved']):ipaddress.ip_network(route)
+    return obj
+
+
+def hs_key(output):
+    obj=json.loads(output)
+    if (not isinstance(obj,dict) or set(obj)!={'url','key'} or not isinstance(obj['key'],str)
+            or not re.fullmatch(r'[A-Za-z0-9_-]{20,200}',obj['key'])
+            or not isinstance(obj['url'],str) or not re.fullmatch(r'https://[a-z0-9.-]+(?::[0-9]{1,5})?',obj['url'])):
+        raise ValueError('Unrecognized Headscale response')
     return obj
 
 
@@ -563,18 +590,16 @@ def execute(ssh, action, args=(), data=None, *, status_view=None, capture_errors
             raise ValueError('Could not confirm the store update status.')
         print(output,end='',flush=True)
         return match[1] if match else None
-    if action=='ts-check':
-        result=json.loads(sp.check_output(transport(ssh,cmd),timeout=30))
-        if (not isinstance(result,dict) or set(result)!={'settings','online','primary','exit_ready'}
-                or type(result['online']) is not bool or type(result['exit_ready']) is not bool
-                or not isinstance(result['primary'],list)):
-            raise ValueError('Invalid Tailscale check response.')
-        settings=ts_info(json.dumps(result['settings']))
-        if any(route not in settings['subnets'] for route in result['primary']):
-            raise ValueError('Unexpected primary network.')
-        return result
-    if action=='ts-info':
-        return ts_info(sp.check_output(transport(ssh,cmd),timeout=30))
+    if action=='hs-check':
+        result=json.loads(sp.check_output(transport(ssh,cmd),timeout=60))
+        if not isinstance(result,dict) or set(result)!={'reachable'} or type(result['reachable']) is not bool:
+            raise ValueError('Invalid Headscale check response.')
+        return result['reachable']
+    if action=='hs-info':
+        return hs_info(sp.check_output(transport(ssh,cmd),timeout=60))
+    if action=='hs-key':
+        # The key is only returned to the caller. Never log it.
+        return hs_key(sp.check_output(transport(ssh,cmd),timeout=60))
     if action=='status' and status_view is not None:
         # Only the read-only status command is buffered. Login and error streams stay live.
         proc=sp.run(transport(ssh,cmd),input=data,stdout=sp.PIPE,
@@ -674,10 +699,9 @@ def main(argv=None, connection=None):
         ("update", "update from the verified package in this folder"),
         ("rollback", "restore the previous release and DNS settings"),
         ("uninstall", "disable services and keep data"),
-        ("ts-check", "check local advertisements and Tailscale approval signals"),
-        ("ts-info", "show Tailscale node preferences only"),
-        ("ts-pause", "pause Tailscale and keep the node identity"),
-        ("ts-resume", "resume Tailscale with the saved settings"),
+        ("hs-check", "check the public Headscale address from the gateway"),
+        ("hs-info", "show Headscale settings, users and devices"),
+        ("hs-off", "turn off public Headscale access and keep users and devices"),
         ("updates-check", "check for stable versions without installing"),
         ("updates-apply", "check for and install verified app updates"),
         ("updates-on", "enable daily stable updates for the store and all apps"),
@@ -714,8 +738,6 @@ def main(argv=None, connection=None):
         inst.add_argument("--dns-port", type=port, help="AdGuard UDP/TCP port (automatic from 1053)")
         inst.add_argument("--panel-port", type=port, help="HTTPS port (automatic from 13443)")
         inst.add_argument("--web-port", type=port, help="internal HTTP port (automatic from 13000)")
-    login = actions.add_parser("login", help="link this Tailscale node without advertising routes")
-    login.add_argument("--hostname", default="ucg-fiber", help="Tailscale device name")
     bench = actions.add_parser("exercise", help="temporary installation and load test with four local lists")
     bench.add_argument("--lists", type=Path, required=True, help="directory with 1.txt, 24.txt, 5.txt and 33.txt")
     bench.add_argument("--lan", type=lan, required=True)
@@ -728,16 +750,25 @@ def main(argv=None, connection=None):
         scoped.add_argument('--scope',action='append',required=True)
         scoped.add_argument('--shared-listener',action='store_true',
                             help='use the management IP as the local destination for all selected networks')
-    routes = actions.add_parser("routes", help="replace Tailscale route advertisements for this node")
-    routes.add_argument("--subnet", action="append", default=[])
-    routes.add_argument("--exit-node", action="store_true")
-    routes.add_argument("--allow-incoming", action="store_true",
-                        help="allow incoming tailnet connections subject to access policies")
-    ts_opts=actions.add_parser('ts-options',help='set the node name, incoming connections, subnets and exit node')
-    ts_opts.add_argument('--hostname',default='')
-    ts_opts.add_argument('--subnet',action='append',default=[])
-    ts_opts.add_argument('--exit-node',action='store_true')
-    ts_opts.add_argument('--allow-incoming',action='store_true')
+    hs_opts=actions.add_parser('hs-options',help='set the public Headscale address and its certificate')
+    hs_opts.add_argument('--url',required=True,help='public address, for example https://vpn.example.com')
+    hs_opts.add_argument('--mode',choices=('acme','proxy'),default='acme',
+                         help="acme gets a Let's Encrypt certificate, proxy expects HTTPS on your reverse proxy")
+    hs_opts.add_argument('--address',required=True,help='gateway LAN IP that receives the connections')
+    hs_opts.add_argument('--port',type=port,default=10443,help='local TCP port (default 10443)')
+    hs_opts.add_argument('--domain',default='tailnet.internal',help='domain for device names')
+    hs_opts.add_argument('--email',default='',help="optional contact for Let's Encrypt")
+    hs_opts.add_argument('--proxy',default='',help='private IP of the reverse proxy')
+    for act,help_text in (('hs-user','create a Headscale user'),
+                          ('hs-key','create a one-time key for one new device, valid for one hour'),
+                          ('hs-register','approve a device that is waiting in the browser')):
+        sub=actions.add_parser(act,help=help_text)
+        sub.add_argument('user')
+        if act=='hs-register':sub.add_argument('code',help='code shown on the device, hskey-authreq-…')
+    hs_routes=actions.add_parser('hs-routes',help='replace the approved routes of one device')
+    hs_routes.add_argument('device',help='device number from hs-info')
+    hs_routes.add_argument('--route',action='append',default=[],help='offered route to approve, repeatable')
+    actions.add_parser('hs-remove',help='remove one device').add_argument('device',help='device number from hs-info')
     actions.add_parser("purge", help="also delete data and keys").add_argument("--confirm", required=True, choices=["DELETE"])
     opts = p.parse_args(argv)
     action = opts.action
@@ -793,6 +824,8 @@ def main(argv=None, connection=None):
         facts = execute(ssh, "doctor", (apps,), data=manager_source())
         if action == "doctor":
             return facts
+        if action in ("install", "add", "plan", "trial", "exercise"):
+            check_available(facts.arch, apps)
         if action == "update":
             if facts.custom:
                 raise ValueError("Custom rules for this installation have been preserved")
@@ -834,8 +867,8 @@ def main(argv=None, connection=None):
                          'stopliga': 'syncs affected IPs to a visible UniFi VPN policy'}.get(key, 'no network access')
                 report(("service",key),f"{REGISTRY.labels[key]} · {version} · {scope}")
         if not REGISTRY.has(apps, "adguard"):
-            if REGISTRY.has(apps, "tailscale"):
-                report("ts-default","Tailscale · Incoming connections blocked, advertised routes ignored, Tailscale firewall off.")
+            if REGISTRY.has(apps, "headscale"):
+                report("hs-default","Headscale · Local only until you set its public address. The gateway does not join the VPN.")
             if action=="plan":
                 report("planned","Dry run completed without changes.")
                 return facts
@@ -854,7 +887,7 @@ def main(argv=None, connection=None):
             report('listeners',f"DNS over UDP and TCP · {', '.join(listeners)} · port {ports[0]}")
             access = opts.dns_from or [str(a.network) for a in ([address] if address else []) + extra]
             report('clients',"DNS clients · " + (", ".join(access) if access else "gateway only"))
-            report('filters',f"Active filters · {len(expected)}" + (" · Tailscale not linked" if REGISTRY.has(apps,"tailscale") else ""))
+            report('filters',f"Active filters · {len(expected)}" + (" · Headscale without public access" if REGISTRY.has(apps,"headscale") else ""))
             if profile:
                 print("Only filter lists, rewrites and custom rules will be imported.")
                 print(f"Rewrites · {len(profile['filtering']['rewrites'])} · Custom rules · {len(profile['user_rules'])}")
@@ -898,10 +931,6 @@ def main(argv=None, connection=None):
         return facts
 
     args = []
-    if action == "login":
-        if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", opts.hostname):
-            raise ValueError("Invalid Tailscale name. Use lowercase letters, digits or hyphens")
-        args = [opts.hostname]
     if action == "dns-on":
         args = [str(opts.lan), source(opts.client, opts.lan)]
     if action in ('lan-on','lan-preview'):
@@ -915,20 +944,22 @@ def main(argv=None, connection=None):
             subnets.append(addr)
             args.append(f'{addr}={source(right,addr)}')
         validate_lans(subnets)
-    if action in ("routes","ts-options"):
-        if len(opts.subnet)>16:
-            raise ValueError("Up to 16 networks")
-        if (opts.subnet or opts.exit_node) and not opts.allow_incoming:
-            raise ValueError("Check tailnet permissions. Add --allow-incoming to advertise routes")
-        if action=="routes" and opts.allow_incoming and not (opts.subnet or opts.exit_node):
-            raise ValueError("To withdraw all advertisements, use routes without arguments")
-        args = [advertised(opts.subnet), str(opts.exit_node).lower()]
-        if action=='ts-options':
-            if opts.hostname and not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", opts.hostname):
-                raise ValueError("Invalid Tailscale name")
-            args.extend([str(opts.allow_incoming).lower(),opts.hostname])
+    if action=='hs-options':
+        from gateway.hs_options import validate
+        args=[json.dumps(validate({key:getattr(opts,key) for key in
+                                   ('url','mode','address','port','domain','email','proxy')}),sort_keys=True)]
+    if action in ('hs-user','hs-key','hs-register'):
+        from gateway.hs_options import AUTH,USER
+        if not re.fullmatch(USER,opts.user):raise ValueError('Invalid Headscale user name.')
+        if action=='hs-register' and not re.fullmatch(AUTH,opts.code):
+            raise ValueError('Copy the full code that starts with hskey-authreq-.')
+        args=[opts.user]+([opts.code] if action=='hs-register' else [])
+    if action in ('hs-routes','hs-remove'):
+        if not re.fullmatch('[1-9][0-9]{0,18}',opts.device):raise ValueError('Use the device number from hs-info.')
+        if action=='hs-routes':opts.route=[str(ipaddress.ip_network(route)) for route in opts.route]
+        args=[opts.device]+([','.join(opts.route)] if action=='hs-routes' else [])
     result=execute(ssh, action, args)
-    if action in ('ts-info','ts-check') and connection is None:
+    if action in ('hs-info','hs-check','hs-key') and connection is None:
         print(json.dumps(result,ensure_ascii=False))
     return result
 

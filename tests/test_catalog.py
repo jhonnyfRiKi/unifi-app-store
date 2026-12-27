@@ -40,26 +40,26 @@ class Catalog(unittest.TestCase):
         self.assertIn('Select at least one app', screen)
         self.assertEqual(len(prompts),3)
         self.assertEqual(val,'both')
-        self.assertEqual(BUNDLES['both'],('adguard','tailscale'))
+        self.assertEqual(BUNDLES['both'],('adguard','headscale'))
         self.assertEqual(list(checked_profiles()),['both',*(card.key for card in APPLICATIONS)])
         first = screen.split('What would you like to install?')[1]
         self.assertIn('0 of 20', first)
         self.assertNotIn('[x]', first)
-        self.assertNotIn('AdGuard Home and Tailscale', first)
+        self.assertNotIn('AdGuard Home and Headscale', first)
 
     def test_aliases_and_multiple_selection(self):
-        for key,choice in [(' 1 ','adguard'),('2','tailscale'),('ADGUARD','adguard'),
-                           ('Tailscale','tailscale'),('adguard home','adguard'),('2, 1','both'),
-                           ('AdGuard Home, TAILSCALE','both')]:
+        for key,choice in [(' 1 ','adguard'),('2','headscale'),('ADGUARD','adguard'),
+                           ('Headscale','headscale'),('adguard home','adguard'),('2, 1','both'),
+                           ('AdGuard Home, HEADSCALE','both')]:
             with self.subTest(key=key):
                 self.assertEqual(self.use([key,''])[0],choice)
-        self.assertEqual(self.use(['1','2','1',''])[0],'tailscale')
+        self.assertEqual(self.use(['1','2','1',''])[0],'headscale')
 
     def test_rejects_bad_and_unsupported_combinations(self):
         for keys in (str(len(APPLICATIONS)+1)+',2','3,','1,adguard','9,9','1,1','1; exit','0','-1','a b','1 + 2','both'):
             with self.subTest(keys=keys):
                 val,screen,prompts=self.use(['2',keys,''])
-                self.assertEqual((val,len(prompts)),('tailscale',3))
+                self.assertEqual((val,len(prompts)),('headscale',3))
                 self.assertIn('without duplicates',screen)
         val,screen,_=self.use(['1,3','','3',''],MANY)
         self.assertIn('cannot be installed together yet',screen)
@@ -101,7 +101,7 @@ class Catalog(unittest.TestCase):
 
     def test_category_filter_and_reset(self):
         val,screen,_=self.use(['/vpn','1','2',''],MANY)
-        self.assertEqual(val,'tailscale')
+        self.assertEqual(val,'headscale')
         self.assertIn('hidden',screen)
         self.assertNotIn('AdGuard',screen.rsplit('What would you like to install?',1)[-1])
         val,_,_=self.use(['/aPp 18','20','/',''],MANY)
@@ -110,7 +110,7 @@ class Catalog(unittest.TestCase):
     def test_selection_visible_when_searching(self):
         val,screen,_=self.use(['1','/vpn','2',''])
         self.assertEqual(val,'both')
-        self.assertIn('Selected · AdGuard Home, Tailscale',screen.rsplit('What would you like to install?',1)[-1])
+        self.assertIn('Selected · AdGuard Home, Headscale',screen.rsplit('What would you like to install?',1)[-1])
 
     def test_selected_filter_keeps_absolute_ids_and_updates_focus(self):
         state=selector.Selection(MANY,BUNDLES)
@@ -118,7 +118,7 @@ class Catalog(unittest.TestCase):
             state.update(cmd,2)
         self.assertEqual(state.page(2),(['app18'],2,2))
         state.update('SPACE',2)
-        self.assertEqual(state.page(2),(['adguard','tailscale'],1,1))
+        self.assertEqual(state.page(2),(['adguard','headscale'],1,1))
         self.assertEqual(state.confirm(),'both')
         self.assertEqual(state.focus,1)
         with self.assertRaisesRegex(ValueError,'hidden'):
@@ -130,7 +130,7 @@ class Catalog(unittest.TestCase):
         self.assertFalse(state.chosen)
         state.update('*',2)
         self.assertEqual(len(state.matches()),20)
-        self.assertEqual(self.use(['2,20','*','20','/',''],MANY)[0],'tailscale')
+        self.assertEqual(self.use(['2,20','*','20','/',''],MANY)[0],'headscale')
 
     def test_short_console_never_hides_the_controls_on_a_full_page(self):
         from unicodedata import east_asian_width
@@ -157,7 +157,7 @@ class Catalog(unittest.TestCase):
 
     def test_no_result_does_not_confirm_hidden_default(self):
         val,screen,prompts=self.use(['/nada','','/','2',''])
-        self.assertEqual(val,'tailscale')
+        self.assertEqual(val,'headscale')
         self.assertEqual(len(prompts),5)
         self.assertIn('No matches',screen)
 
@@ -170,7 +170,7 @@ class Catalog(unittest.TestCase):
         val,screen,_=self.use(['1',''],APPLICATIONS[:1],{})
         self.assertIn('1 of 1',screen)
         self.assertEqual(val,'adguard')
-        groups={'trio':('adguard','tailscale','app1')}
+        groups={'trio':('adguard','headscale','app1')}
         self.assertEqual(self.use(['3,1,2',''],MANY,groups)[0],'trio')
 
     def test_arrows_and_space_across_pages(self):
@@ -302,7 +302,7 @@ class Catalog(unittest.TestCase):
                  patch.object(selector.shutil,'get_terminal_size',return_value=os.terminal_size((92,24))):
                 original=termios.tcgetattr(slave)
                 os.write(master,b'\x1b[B\nnext-input\n')
-                self.assertEqual(w.catalog(),'tailscale')
+                self.assertEqual(w.catalog(),'headscale')
                 self.assertIn('Choose one app',out.getvalue())
                 self.assertNotIn('Space toggle',out.getvalue())
                 self.assertEqual(reader.readline(),'next-input\n')
@@ -344,13 +344,13 @@ class Catalog(unittest.TestCase):
 
     def test_ambiguous_or_malformed_entries(self):
         for overrides in (dict(name='Q'),dict(name='*'),dict(key='p'),dict(name='2'),dict(name='/t'),
-                          dict(key='both'),dict(name='ADGUARD'),dict(name='Tailscale'),
-                          dict(name='a,b'),dict(name='AdGuard Home and Tailscale'),
+                          dict(key='both'),dict(name='ADGUARD'),dict(name='Headscale'),
+                          dict(name='a,b'),dict(name='AdGuard Home and Headscale'),
                           dict(description='\x1b[2J'),dict(category='Network\ninternal'),dict(version='')):
             with self.subTest(overrides=overrides),self.assertRaises(ValueError):
                 profiles(APPLICATIONS+(replace(EXTRA[0],**overrides),))
-        for groups in ({'both':('tailscale','missing')},{'adguard':('adguard','tailscale')},
-                       {'both':('adguard','adguard')},{'a':('adguard','tailscale'),'b':('tailscale','adguard')}):
+        for groups in ({'both':('headscale','missing')},{'adguard':('adguard','headscale')},
+                       {'both':('adguard','adguard')},{'a':('adguard','headscale'),'b':('headscale','adguard')}):
             with self.assertRaises(ValueError):
                 profiles(APPLICATIONS,groups)
 
@@ -358,7 +358,7 @@ class Catalog(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Missing installer'):
             checked_profiles(MANY)
         with self.assertRaisesRegex(ValueError,'Missing installer'):
-            checked_profiles(APPLICATIONS,{'both':('tailscale','adguard')})
+            checked_profiles(APPLICATIONS,{'both':('headscale','adguard')})
         with self.assertRaises(ValueError):
             ucg.selected_sources('arm64','app1')
         with patch.object(ucg,'sources_for',return_value={'x':('src','digest',{'unknown':'exe'})}):
@@ -374,7 +374,7 @@ class Catalog(unittest.TestCase):
                  patch('builtins.input',side_effect=['2','']), \
                  patch.object(w.shutil,'get_terminal_size',return_value=os.terminal_size((92,24))):
                 w.brand('ON THE GATEWAY')
-                self.assertEqual(w.catalog(),'tailscale')
+                self.assertEqual(w.catalog(),'headscale')
                 w.stage(1,'Service check')
             return out.getvalue()
         plain=draw(False,'xterm-256color')
@@ -416,7 +416,7 @@ class Catalog(unittest.TestCase):
                 plain=[re.sub(r'\x1b\[[0-9;]*m','',x) for x in view]
                 self.assertTrue(all(len(x)<=cols-2 for x in plain))
                 self.assertTrue(any('[x]  AdGuard Home' in x for x in plain))
-                self.assertTrue(any('[ ]  Tailscale' in x and x.strip()[0] in ('▌','›') for x in plain))
+                self.assertTrue(any('[ ]  Headscale' in x and x.strip()[0] in ('▌','›') for x in plain))
                 self.assertEqual(state.confirm(),'adguard')
 
     def test_menu_preview_never_dispatches_even_on_destructive_option(self):
@@ -435,7 +435,7 @@ class Catalog(unittest.TestCase):
 
     def test_warnings_do_not_look_like_success(self):
         rows=['ucgf-dns.service active / enabled','ucgf-dns.service inactive / disabled',
-              'ucgf-dns.service failed / enabled','· Tailscale · NeedsLogin','No data']
+              'ucgf-dns.service failed / enabled','· Headscale · NotConfigured','No data']
         with patch.dict(os.environ,{'TERM':'screen-256color'},clear=True),redirect_stdout(Terminal()) as out:
             w.display_status('\n'.join(rows))
             self.assertEqual(out.getvalue().splitlines(),[w.ink(r,s) for r,s in
@@ -478,7 +478,7 @@ class InstalledCatalog(unittest.TestCase):
                 os.write(master,b'\x1b[B\n\x1b[A\n\n\n')
                 w.main(['--demo-menu'])
                 text=out.getvalue()
-                self.assertIn('Option · View status and advertised routes',text)
+                self.assertIn('Option · View status and devices',text)
                 self.assertNotIn('Change dashboard access',text)
                 self.assertEqual(text.count('Install or manage'),3)
                 execute.assert_not_called()
@@ -706,8 +706,8 @@ print('COMPLETE')
 
     def test_position_is_scoped_and_uses_action_ids(self):
         facts=ucg.Facts('arm64',{},set(),True,apps='both',app_update=True,remove_one=True,
-                        unified_updates=True,panel_access=True,ts_options=True)
-        for key in ('adguard','tailscale'):
+                        unified_updates=True,panel_access=True,hs_options=True)
+        for key in ('adguard','headscale'):
             for remove_option in (False,True):
                 facts.app_update=True
                 def pick(label,items,**kwargs):
@@ -742,7 +742,7 @@ print('COMPLETE')
 
     def test_update_check_never_mistakes_a_failure_for_no_updates(self):
         import subprocess
-        for app in ('adguard','tailscale'):
+        for app in ('adguard','headscale'):
             facts=ucg.Facts('arm64',{},set(),True,apps=app,app_update=True)
             valid=app+' · local 1.2.3 · stable 1.2.3 · up to date\n'
             for response in [valid,'',valid+valid,valid.replace(app,'other'),'could not check',subprocess.TimeoutExpired('check',1)]:
@@ -758,12 +758,12 @@ print('COMPLETE')
     def test_status_uses_confirmed_states_and_keeps_warnings(self):
         dns='· AdGuard Home · DNS blocking verified over UDP and TCP · private dashboard HTTP 401'
         rules='· DNS rules verified on all selected networks'
-        ok='\n'.join([dns,rules,'ucgf-dns.service active / enabled','· Tailscale · Running',
+        ok='\n'.join([dns,rules,'ucgf-dns.service active / enabled','· Headscale · Running',
                      'StopLiga · No active blocks · policy off · 10:11:12','· Updates every 24 hours · active',
                      '· Offline recovery · enabled','UCG_LINK=yes yes unknown unknown'])
         shown=w.status_summary(ok)
         self.assertIn(('AdGuard','Filtering DNS','green'),shown)
-        self.assertIn(('Tailscale','Connected','green'),shown)
+        self.assertIn(('Headscale','On','green'),shown)
         self.assertIn(('StopLiga','No active blocks','green'),shown)
         self.assertIn(('UniFi','Cloud checks passed','green'),shown)
         self.assertNotIn('UCG_LINK',str(shown))
@@ -772,8 +772,8 @@ print('COMPLETE')
         shown=w.status_summary(dns+'\nucgf-dns.service inactive / disabled')
         self.assertIn('filtering off',str(shown))
         self.assertNotIn('failed',str(shown))
-        alerts=w.status_summary('· Tailscale · NeedsLogin\nWarning · Limited RAM\nUCG_LINK=unknown yes unknown unknown')
-        self.assertIn('Not linked',str(alerts))
+        alerts=w.status_summary('· Headscale · NotConfigured\nWarning · Limited RAM\nUCG_LINK=unknown yes unknown unknown')
+        self.assertIn('No public address',str(alerts))
         self.assertIn('Limited RAM',str(alerts))
         self.assertNotIn('green',str(alerts))
         self.assertIn('Incomplete',str(w.status_summary('',failed=True)))
@@ -804,7 +804,7 @@ class EscapeNavigation(unittest.TestCase):
     def test_escape_keeps_catalog_open_and_clears_search(self):
         view=self.commands('DOWN','ESC','/vpn','ESC','q')
         self.assertIsNone(w.catalog())
-        self.assertGreaterEqual(view.getvalue().count('› 2  Tailscale'),2)
+        self.assertGreaterEqual(view.getvalue().count('› 2  Headscale'),2)
         self.assertIn('AdGuard Home',view.getvalue().rsplit('Apps',1)[-1])
 
     def test_escape_returns_without_installing_or_choosing_an_implicit_answer(self):

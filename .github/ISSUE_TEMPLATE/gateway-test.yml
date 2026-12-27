@@ -7,7 +7,7 @@ body:
       value: |
         Thanks for testing! Give your result a short title.
         **This report is public.** Leave out passwords, API keys, sign-in links, addresses, device and site names, screenshots and raw logs.
-        [Review what the installer changes on the gateway](https://github.com/jcastro/unifi-app-store/blob/main/docs/security.md).
+        [Review what the installer changes on the gateway](https://github.com/jhonnyfRiKi/unifi-app-store/blob/main/docs/security.md).
   - type: input
     id: model
     attributes:
@@ -29,7 +29,7 @@ body:
       label: Which app did you try?
       options:
         - AdGuard Home
-        - Tailscale
+        - Headscale
         - Movistar Triple VLAN (experimental)
         - StopLiga
         - Multiple apps

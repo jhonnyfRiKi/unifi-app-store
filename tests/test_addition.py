@@ -23,7 +23,7 @@ def site(app):
 
 class AdditionMenu(unittest.TestCase):
     def test_only_missing_apps_are_offered(self):
-        for old,new in [('adguard','tailscale'),('tailscale','adguard')]:
+        for old,new in [('adguard','headscale'),('headscale','adguard')]:
             data=site(old)
             self.assertEqual(wizard.available_apps(data),[new,'movistar','stopliga'])
             with patch('builtins.input',return_value='1'),contextlib.redirect_stdout(io.StringIO()):
@@ -39,28 +39,26 @@ class AdditionMenu(unittest.TestCase):
         for index,app in enumerate(('movistar','stopliga'),1):
             with patch('builtins.input',return_value=str(index)),contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(wizard.choose_addition(site('both')),app)
-        self.assertEqual(wizard.available_apps(site('adguard+movistar+tailscale')),['stopliga'])
-        self.assertFalse(wizard.available_apps(site('adguard+movistar+stopliga+tailscale')))
-        for profile in ('adguard','tailscale'):
+        self.assertEqual(wizard.available_apps(site('adguard+headscale+movistar')),['stopliga'])
+        self.assertFalse(wizard.available_apps(site('adguard+headscale+movistar+stopliga')))
+        for profile in ('adguard','headscale'):
             with patch('builtins.input',return_value='2' if profile=='adguard' else '1'),contextlib.redirect_stdout(io.StringIO()) as view:
                 wizard.main(['--demo-menu',profile])
-            self.assertIn('Option · Install '+ucg.REGISTRY.label('tailscale' if profile=='adguard' else 'adguard'),view.getvalue())
+            self.assertIn('Option · Install '+ucg.REGISTRY.label('headscale' if profile=='adguard' else 'adguard'),view.getvalue())
 
     def test_existing_installation_keeps_the_first_app(self):
-        for old,new in [('adguard','tailscale'),('tailscale','adguard')]:
+        for old,new in [('adguard','headscale'),('headscale','adguard')]:
             with self.subTest(old=old),tempfile.TemporaryDirectory() as tmp:
                 result=site(old)
                 calls=[]
                 def execute(argv,connection):
                     calls.append(argv[4:])
                     self.assertEqual(argv[3],new)
-                    if argv[4]=='ts-info':
-                        return wizard.initial_node()
                     return result
                 with patch.object(router,'D',Path(tmp)),patch.object(ucg,'execute',return_value=result), \
                      patch.object(ucg,'main',side_effect=execute),patch.object(router,'apply_dns') as dns, \
                      patch.object(wizard,'wizard_status'),patch.object(wizard,'ensure_link'), \
-                     patch('builtins.input',side_effect=['2' if new=='tailscale' else '1','1','1']),contextlib.redirect_stdout(io.StringIO()) as view:
+                     patch('builtins.input',side_effect=['2' if new=='headscale' else '1','1','1']),contextlib.redirect_stdout(io.StringIO()) as view:
                     router.wizard()
                 actions=[c[0] for c in calls]
                 self.assertEqual(actions[:3],['plan','trial','add'])
@@ -68,7 +66,7 @@ class AdditionMenu(unittest.TestCase):
                 self.assertNotIn('updates-on',actions)
                 self.assertNotIn('manager-on',actions)
                 self.assertNotIn('Automatic updates · On for',view.getvalue())
-                self.assertNotIn('login',actions)
+                self.assertNotIn('hs-options',actions)
                 self.assertEqual(dns.call_count,int(new=='adguard'))
                 self.assertEqual(view.getvalue().count('App setup'),1)
                 self.assertIsNone(ucg.generated_password)
@@ -82,7 +80,7 @@ class AdditionMenu(unittest.TestCase):
 
     def test_offline_menu_can_plan_an_app_without_replacing_the_installer(self):
         with tempfile.TemporaryDirectory() as tmp,patch.object(router,'D',Path(tmp)), \
-             patch.object(ucg,'execute',return_value=site('tailscale')),patch.object(ucg,'main') as cli, \
+             patch.object(ucg,'execute',return_value=site('headscale')),patch.object(ucg,'main') as cli, \
              patch('builtins.input',side_effect=['1','1','no']),patch.object(router.sp,'run') as download, \
              contextlib.redirect_stdout(io.StringIO()):
             router.wizard(True)
@@ -90,7 +88,7 @@ class AdditionMenu(unittest.TestCase):
             self.assertEqual([x.args[0][4] for x in cli.call_args_list],['plan'])
 
     def test_legacy_manager_downloads_matching_catalog_for_first_addition(self):
-        for old,new in (('both','movistar'),('both','stopliga'),('adguard','tailscale'),('tailscale','adguard')):
+        for old,new in (('both','movistar'),('both','stopliga'),('adguard','headscale'),('headscale','adguard')):
             with self.subTest(old=old,new=new),tempfile.TemporaryDirectory() as tmp:
                 ui=Path(tmp)/'current/ui'
                 (ui/'gateway').mkdir(parents=True)
@@ -132,7 +130,7 @@ class Transaction(unittest.TestCase):
     def release(self,base,app):
         base.mkdir()
         (base/'ui').mkdir()
-        version='AdGuard Home v1.2.3' if app=='adguard' else 'Tailscale 1.110.0'
+        version='AdGuard Home v1.2.3' if app=='adguard' else 'Headscale 1.110.0'
         (base/'versions').write_text('UniFi Gateway '+ucg.VERSION+' · arm64 · '+version+'\n')
         (base/'architecture').write_text('arm64\n')
         (base/'components').write_text(app+'\n')
@@ -144,17 +142,17 @@ class Transaction(unittest.TestCase):
             (base/name).write_text('#!/bin/sh\nexit 0\n')
             (base/name).chmod(0o700)
         extra_files={'adguard':['ucg-helper','adguard.service','dns.service','panel.service','panel.socket','lan.py'],
-                     'tailscale':['tailscale.service','ts_options.py']}
+                     'headscale':['headscale.service','hs_options.py','derp.map']}
         for f in extra_files[app]:(base/f).write_text('fixture')
         updates.refresh_manifest(base,sorted(str(p.relative_to(base)) for p in base.rglob('*') if p.is_file()))
 
     def prepare(self,old):
-        new='tailscale' if old=='adguard' else 'adguard'
+        new='headscale' if old=='adguard' else 'adguard'
         self.release(self.old,old)
         self.release(self.incoming,new)
         (self.incoming/'existing-apps').write_text(old+'\n')
         self.current.symlink_to(self.old.name)
-        name='ts/tailscaled.state' if old=='tailscale' else 'agh/AdGuardHome.yaml'
+        name='hs/db.sqlite' if old=='headscale' else 'agh/AdGuardHome.yaml'
         self.original=self.data/name
         self.original.parent.mkdir()
         self.original.write_text('keep original settings\n')
@@ -212,9 +210,9 @@ sha256sum(){ command shasum -a 256 -c SHA256SUMS >/dev/null; }
                       cwd=self.incoming,capture_output=True,text=True,timeout=20)
 
     def test_remove_adguard_only(self):
-        self.remove_single('tailscale')
+        self.remove_single('headscale')
 
-    def test_remove_tailscale_only(self):
+    def test_remove_headscale_only(self):
         self.remove_single('adguard')
 
     def remove_single(self,keep):
@@ -228,20 +226,20 @@ sha256sum(){ command shasum -a 256 -c SHA256SUMS >/dev/null; }
         files=updates.inventory(self.current)
         self.assertNotIn('tsdns.py',files)
         self.assertNotIn(updates.NAMES[app][0],files)
-        self.assertFalse((self.data/('ts' if app=='tailscale' else 'agh')).exists())
+        self.assertFalse((self.data/('hs' if app=='headscale' else 'agh')).exists())
         self.assertFalse((self.data/'pending').exists())
         result=self.execute('cleanup')
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertFalse(self.data.exists())
 
-    def test_adguard_then_tailscale(self):
+    def test_adguard_then_headscale(self):
         self.success('adguard')
         self.assertTrue((self.old/'ucg-helper').samefile(self.current/'ucg-helper'))
 
     def test_running_dashboard_survives_add_and_remove(self):
         self.prepare('adguard')
         with (self.current/'ucg-helper').open('rb') as live:
-            for operation in ('success','remove-tailscale'):
+            for operation in ('success','remove-headscale'):
                 result=self.execute(operation)
                 self.assertEqual(result.returncode,0,result.stderr)
                 self.assertTrue(os.path.samestat(os.fstat(live.fileno()),(self.current/'ucg-helper').stat()))
@@ -256,8 +254,8 @@ sha256sum(){ command shasum -a 256 -c SHA256SUMS >/dev/null; }
                 updates.extend(self.current,self.incoming,target)
         self.assert_restored()
 
-    def test_tailscale_then_adguard(self):
-        self.success('tailscale')
+    def test_headscale_then_adguard(self):
+        self.success('headscale')
 
     def success(self,old):
         new=self.prepare(old)
@@ -267,7 +265,7 @@ sha256sum(){ command shasum -a 256 -c SHA256SUMS >/dev/null; }
         self.assertEqual(self.original.read_text(),'keep original settings\n')
         self.assertFalse(updates.RETIRED_FILES.intersection(updates.inventory(self.current)))
         self.assertEqual(updates.versions((self.current/'versions').read_text()),
-                         {'adguard':'1.2.3','tailscale':'1.110.0'})
+                         {'adguard':'1.2.3','headscale':'1.110.0'})
         self.assertEqual((self.data/'events').read_text().splitlines(),['start '+new,'check '+new])
         self.assertFalse((self.data/'pending').exists())
         self.assertFalse((self.data/'autoupdate').exists())
@@ -278,11 +276,11 @@ sha256sum(){ command shasum -a 256 -c SHA256SUMS >/dev/null; }
         result=self.execute('fail')
         self.assertNotEqual(result.returncode,0)
         self.assertIn('simulated failure',result.stderr)
-        self.assertFalse((self.data/'ts').exists())
+        self.assertFalse((self.data/'hs').exists())
         self.assert_restored()
 
     def test_repair_after_power_loss(self):
-        self.prepare('tailscale')
+        self.prepare('headscale')
         result=self.execute('crash')
         self.assertEqual(result.returncode,93,result.stderr)
         self.assertTrue((self.data/'pending/addition').exists())
@@ -300,12 +298,12 @@ sha256sum(){ command shasum -a 256 -c SHA256SUMS >/dev/null; }
 
     def test_unmanaged_state_blocks_addition(self):
         self.prepare('adguard')
-        (self.data/'ts').mkdir()
-        (self.data/'ts/private').write_text('keep')
+        (self.data/'hs').mkdir()
+        (self.data/'hs/private').write_text('keep')
         result=self.execute('success')
         self.assertNotEqual(result.returncode,0)
         self.assertIn('Existing data',result.stderr)
-        self.assertEqual((self.data/'ts/private').read_text(),'keep')
+        self.assertEqual((self.data/'hs/private').read_text(),'keep')
         self.assert_restored()
 
     def test_changed_selection_and_modified_release_are_rejected(self):
@@ -316,7 +314,7 @@ sha256sum(){ command shasum -a 256 -c SHA256SUMS >/dev/null; }
         with self.assertRaisesRegex(ValueError,'Apps changed'):
             updates.extend(self.old,self.incoming,target)
         (self.incoming/'existing-apps').write_text('adguard')
-        (self.incoming/'tailscale').write_text('modified')
+        (self.incoming/'headscale').write_text('modified')
         with self.assertRaisesRegex(ValueError,'modified'):
             updates.extend(self.old,self.incoming,target)
         self.assert_restored()

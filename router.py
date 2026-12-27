@@ -273,8 +273,6 @@ def wizard(installed=False,add=False,new=None,*,restart_files=None):
         print('Canceled before installation.')
         return 'again'
     w.stage(1,'Check '+w.REGISTRY.labels[apps]+' compatibility' if apps in w.NETWORK_APPS else 'Download, verify and test in isolation')
-    if w.REGISTRY.has(apps,'tailscale'):
-        print('The netfilter=off message is expected. UniFi manages the firewall.',flush=True)
     if apps not in w.NETWORK_APPS:
         run('trial',*plan.local_options,*(['--repeat'] if adding else []))
     password=secrets.token_urlsafe(21) if w.REGISTRY.has(apps,'adguard') else None
@@ -292,14 +290,9 @@ def wizard(installed=False,add=False,new=None,*,restart_files=None):
         if scopes:
             w.heading('AdGuard Home','DNS CHECK')
             after=apply_dns(scopes,facts,run)
-        if w.REGISTRY.has(apps,'tailscale'):
-            plan.link(run,facts)
+        if w.REGISTRY.has(apps,'headscale'):
+            plan.finish_headscale(run)
             w.ensure_link(facts,run('doctor'))
-            if not (plan.link_name and w.selector.reserved_rows):
-                try:info=run('ts-info')
-                except (OSError,ValueError,sp.SubprocessError):
-                    print('Tailscale status unconfirmed. Open Status and diagnostics to check.')
-                else:w.ts_summary(info)
         if password:
             w.next_page()
             w.heading('AdGuard Home','INSTALLED')
@@ -339,7 +332,7 @@ def verified_menu_files():
     if not manifest.is_file() or manifest.is_symlink():
         raise ValueError('Missing menu checksums. Reopen the installer.')
     pins={name:digest for digest,name in (line.split('  ',1) for line in manifest.read_text().splitlines())}
-    if 'ui/gateway/tailscale.service' in pins:
+    if 'ui/gateway/headscale.service' in pins:
         sources={name:'ui/'+name for name in ucg.menu_files()}
         for name in (*ucg.CORE_FILES,'open'):
             sources['gateway/'+name]=name

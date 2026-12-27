@@ -23,7 +23,7 @@ import ucg
 
 DEMO = compat.SAMPLE_SERVICE
 THREE = Registry((DEMO,), builtins=compat.BUILTINS[:2])
-PROFILE = 'adguard+summary+tailscale'
+PROFILE = 'adguard+headscale+summary'
 
 
 def service(i):
@@ -55,7 +55,7 @@ class CatalogContract(unittest.TestCase):
                 values.add(name)
                 self.assertEqual(THREE.members(name),ids)
         self.assertEqual(len(values),7)
-        self.assertEqual(THREE.members('both'),('adguard','tailscale'))
+        self.assertEqual(THREE.members('both'),('adguard','headscale'))
         self.assertIn(PROFILE,values)
 
     def test_twenty_apps_need_no_combination_table(self):
@@ -70,13 +70,13 @@ class CatalogContract(unittest.TestCase):
         self.assertEqual(tuple(plan.steps),ids)
         self.assertEqual(view.getvalue().count(' of 20'),20)
         self.assertEqual(len(json.loads(plan.local_options[1])),18)
-        self.assertEqual(registry.members('both'),('adguard','tailscale'))
+        self.assertEqual(registry.members('both'),('adguard','headscale'))
 
     def test_legacy_and_combined_diagnosis(self):
         template = ('UCG_ARCH=arm64\nUCG_OS=6.0.19\nUCG_NETWORK=11.1.61\n'
                     'UCG_EXISTS=1\nUCG_BUSY=53\nUCG_TSDNS=1\n')
         with patch.object(compat,'REGISTRY',THREE):
-            for profile in ('both',PROFILE,'summary','summary+tailscale','adguard+summary'):
+            for profile in ('both',PROFILE,'summary','headscale+summary','adguard+summary'):
                 facts = compat.Facts.parse(template+'UCG_APPS='+profile+'\n')
                 self.assertFalse(facts.legacy_filter)
                 self.assertEqual(facts.apps,profile)
@@ -85,21 +85,21 @@ class CatalogContract(unittest.TestCase):
                 compat.Facts.parse(template+'UCG_APPS=unknown\n')
 
     def test_dependencies_and_conflicts_can_be_corrected_in_picker(self):
-        app = replace(DEMO,requires=('adguard',),conflicts=('tailscale',))
+        app = replace(DEMO,requires=('adguard',),conflicts=('headscale',))
         registry = Registry((app,))
         keys = [str(registry.keys.index('summary')+1),'2,1','1']
         with patch('builtins.input',side_effect=keys),redirect_stdout(StringIO()) as view:
             self.assertEqual(wizard.catalog(registry),'adguard')
         self.assertIn('requires AdGuard',view.getvalue())
         self.assertIn('Choose one app',view.getvalue())
-        with self.assertRaisesRegex(ValueError,'conflicts with Tailscale'):
-            registry.encode(('adguard','tailscale','summary'))
+        with self.assertRaisesRegex(ValueError,'conflicts with Headscale'):
+            registry.encode(('adguard','headscale','summary'))
         for fields in (dict(requires=('missing',)),dict(conflicts=('summary',)),
                        dict(requires=('adguard',),conflicts=('adguard',))):
             with self.assertRaises(ValueError):Registry((replace(DEMO,**fields),))
 
     def test_reject_ambiguous_or_injected_profiles(self):
-        for name in ('','unknown','both+summary','adguard+tailscale','tailscale+adguard',
+        for name in ('','unknown','both+summary','adguard+headscale','headscale+adguard',
                      'adguard+adguard','summary+','summary/../x','summary;true','summary\n'):
             with self.subTest(name=name),self.assertRaises(ValueError):THREE.members(name)
         for key in ('both','summary+other','a b','bad$','../x','a/b','a.b','n'):
@@ -127,11 +127,10 @@ class CatalogContract(unittest.TestCase):
         text = view.getvalue()
         markers = ['App setup','Summary interval','Review your selection']
         self.assertNotIn('Where should AdGuard filter',text)
-        self.assertNotIn('Connect your account',text)
+        self.assertNotIn('Public address',text)
         positions = [text.index(m) for m in markers]
         self.assertEqual(positions,sorted(positions))
         self.assertIn('Every minute',text[positions[-1]:])
-        self.assertNotIn('approve a private link',text)
         for item in (cli,execute,fetch):item.assert_not_called()
 
     def test_advanced_is_per_app_and_skipped_by_default(self):
@@ -142,8 +141,8 @@ class CatalogContract(unittest.TestCase):
                 plan = wizard.configure('summary',site('summary'),'10.73.0.1',registry=registry)
             self.assertEqual('Report detail' in view.getvalue(),mode=='high')
             self.assertEqual(json.loads(plan.options[1])['summary']['mode'],mode)
-            self.assertFalse(plan.link_name or plan.scopes)
-            self.assertNotIn('Tailscale',view.getvalue())
+            self.assertFalse(plan.scopes)
+            self.assertNotIn('Headscale',view.getvalue())
             self.assertNotIn('AdGuard',view.getvalue())
 
     def test_local_only_menu_has_no_network_or_update_actions(self):
@@ -153,14 +152,14 @@ class CatalogContract(unittest.TestCase):
                 redirect_stdout(StringIO()) as view:
             wizard.maintenance_choice(state,offline=True,can_activate=True)
         self.assertIn('View settings',view.getvalue())
-        for word in ('Tailscale settings','Change dashboard access','DNS','frequency'):
+        for word in ('Headscale settings','Change dashboard access','DNS','frequency'):
             self.assertNotIn(word,view.getvalue().split('  Number or name')[-1])
 
     def test_native_payloads_are_selected_by_membership(self):
         with patch.object(ucg,'REGISTRY',THREE):
-            for profile in ('summary','adguard+summary','summary+tailscale',PROFILE):
+            for profile in ('summary','adguard+summary','headscale+summary',PROFILE):
                 plain = {'summary':None,'adguard+summary':'adguard',
-                         'summary+tailscale':'tailscale',PROFILE:'both'}[profile]
+                         'headscale+summary':'headscale',PROFILE:'both'}[profile]
                 self.assertEqual(ucg.selected_sources('arm64',profile),
                                  ucg.selected_sources('arm64',plain) if plain else {})
 
@@ -200,9 +199,9 @@ class ServiceContract(unittest.TestCase):
             script=ucg.manager_source().decode().split('DNS_PORT=1053',1)[0]
         script=script.replace('set -Eeuo pipefail','set -Eeo pipefail')
         script+='APPS=$1\nparse_apps\nselected_units\nprintf "%s\\n" "${ACTIVE[@]}"\n'
-        for profile in ('both','adguard','tailscale',PROFILE,'summary','adguard+summary',
-                        'summary+tailscale','unknown','../a','summary+summary','summary;id',
-                        'both+summary','tailscale+adguard','adguard+tailscale','a++b'):
+        for profile in ('both','adguard','headscale',PROFILE,'summary','adguard+summary',
+                        'headscale+summary','unknown','../a','summary+summary','summary;id',
+                        'both+summary','headscale+adguard','adguard+headscale','a++b'):
             r=sp.run(['bash','-c',script,'test',profile],cwd=self.root,capture_output=True,text=True)
             try:ids=THREE.members(profile)
             except ValueError:
@@ -228,7 +227,7 @@ class ServiceContract(unittest.TestCase):
                     self.assertEqual('init-summary.json' in names,not update)
                     if not update:
                         self.assertEqual(json.loads(read('init-summary.json')),{'interval':'60'})
-                    for path in ('AdGuardHome','tailscale','tailscaled','tsdns.py','panel.service','ucg-helper'):
+                    for path in ('AdGuardHome','headscale','tsdns.py','panel.service','ucg-helper'):
                         self.assertNotIn(path,names)
                     unit=read('local/summary.service')
                     for guard in ('PrivateNetwork=yes','DynamicUser=yes','NoNewPrivileges=yes',
@@ -245,7 +244,7 @@ class ServiceContract(unittest.TestCase):
     def test_update_cannot_drop_or_downgrade_local_app(self):
         target=self.root/'target'
         target.mkdir()
-        fmt='UniFi Gateway 1.4.10 · arm64 · Tailscale 1.106.6'
+        fmt='UniFi Gateway 1.4.10 · arm64 · Headscale 1.106.6'
         (self.root/'versions').write_text(fmt+' · Local summary 1.0.0')
         for suffix in ('',' · Local summary 0.9.9',' · Local other 1.0.0'):
             (target/'versions').write_text(fmt+suffix)
@@ -257,10 +256,10 @@ class ServiceContract(unittest.TestCase):
 class Storefront(unittest.TestCase):
     def test_one_menu_per_registered_app(self):
         state=site(PROFILE)
-        state.panel_access=state.remove_one=state.edit_dns=state.ts_options=True
+        state.panel_access=state.remove_one=state.edit_dns=state.hs_options=True
         with patch.object(wizard,'REGISTRY',THREE):
             for key,expected in [('adguard',{'dashboard','panel-access','edit-dns','dns-off'}),
-                                 ('tailscale',{'ts','ts-info'}),('summary',{'local-info'})]:
+                                 ('headscale',{'hs-info','hs-setup','hs-add','hs-routes','hs-remove','hs-off'}),('summary',{'local-info'})]:
                 actions=wizard.app_actions(key,state,False)
                 self.assertEqual({act for _,act,_ in actions},expected|{'remove-app'})
                 self.assertEqual(actions[-1][1:],('remove-app',key))

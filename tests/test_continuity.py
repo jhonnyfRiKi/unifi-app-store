@@ -8,8 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from gateway import ts_options as ts, updates as up
-from test_options import prefs
+from gateway import updates as up
 
 class SafeRelease(unittest.TestCase):
     def setUp(self):
@@ -18,13 +17,13 @@ class SafeRelease(unittest.TestCase):
         self.old=Path(tmp.name)/'installed'
         self.new=Path(tmp.name)/'target'
         self.names=['architecture','components','manage','versions','updates.service','on-boot','open',
-            'tailscale','tailscaled','tailscale.service','ts_options.py','AdGuardHome','ucg-helper',
+            'headscale','headscale.service','hs_options.py','derp.map','AdGuardHome','ucg-helper',
             'adguard.service','dns.service','panel.socket','panel.service','lan.py','updates.py','ui/router.py','ui/install.sh']
         for d,tag in [(self.old,'1.4.0'),(self.new,'1.4.1')]:
             (d/'ui').mkdir(parents=True)
             for name in self.names:(d/name).write_text(name)
             (d/'components').write_text('both\n')
-            (d/'versions').write_text('UniFi Gateway '+tag+' · arm64 · AdGuard Home v1.0.3 · Tailscale 1.106.6')
+            (d/'versions').write_text('UniFi Gateway '+tag+' · arm64 · AdGuard Home v1.0.3 · Headscale 1.106.6')
             up.refresh_manifest(d,self.names)
     def replace(self,name,value):
         (self.new/name).write_text(value)
@@ -36,17 +35,17 @@ class SafeRelease(unittest.TestCase):
         for name in self.names:
             up.stage_app_file(self.old,name,stage)
             self.assertEqual((self.old/name).samefile(stage/name),
-                             name in ('ucg-helper','AdGuardHome','tailscale','tailscaled'),name)
+                             name in ('ucg-helper','AdGuardHome','headscale'),name)
         with self.assertRaises(ValueError):
-            up.stage_app_file(self.old,'tailscale',stage)
-        (self.old/'tailscale').unlink()
-        self.assertEqual((stage/'tailscale').read_text(),'tailscale')
+            up.stage_app_file(self.old,'headscale',stage)
+        (self.old/'headscale').unlink()
+        self.assertEqual((stage/'headscale').read_text(),'headscale')
 
     def test_link_fallback_and_unexpected_storage_errors(self):
         stage=self.old.parent/'stage'
         with patch.object(up.os,'link',side_effect=OSError(errno.EXDEV,'cross-device')):
-            up.stage_app_file(self.old,'tailscaled',stage)
-            self.assertFalse((self.old/'tailscaled').samefile(stage/'tailscaled'))
+            up.stage_app_file(self.old,'headscale',stage)
+            self.assertFalse((self.old/'headscale').samefile(stage/'headscale'))
             with self.assertRaises(OSError):
                 up.stage_app_file(self.old,'ucg-helper',stage)
         with patch.object(up.os,'link',side_effect=OSError(errno.EIO,'disk error')):
@@ -66,7 +65,7 @@ class SafeRelease(unittest.TestCase):
         up.inventory(self.new)
 
     def test_only_ui_and_check_programs(self):
-        for name in ('ui/router.py','ui/install.sh','manage','updates.py','ts_options.py','open'):
+        for name in ('ui/router.py','ui/install.sh','manage','updates.py','open'):
             self.replace(name,'checked change')
             self.assertTrue(up.menu_only(self.old,self.new),name)
     def test_menu_check_hashes_each_file_once_per_pass(self):
@@ -74,13 +73,13 @@ class SafeRelease(unittest.TestCase):
             self.assertTrue(up.menu_only(self.old,self.new))
             self.assertCountEqual([c.args[0] for c in digest.call_args_list],
                                   [p/name for p in (self.old,self.new) for name in self.names])
-        (self.new/"tailscale").write_text("new contents")
+        (self.new/"headscale").write_text("new contents")
         with self.assertRaisesRegex(ValueError,"modified"):
             up.menu_only(self.old,self.new)
 
     def test_service_changes_need_restart(self):
-        for name in ('tailscaled','tailscale','AdGuardHome','ucg-helper','components','architecture','lan.py',
-                     'adguard.service','tailscale.service','updates.service','dns.service','panel.socket','panel.service','on-boot'):
+        for name in ('headscale','hs_options.py','derp.map','AdGuardHome','ucg-helper','components','architecture','lan.py',
+                     'adguard.service','headscale.service','updates.service','dns.service','panel.socket','panel.service','on-boot'):
             self.replace(name,'different')
             self.assertFalse(up.menu_only(self.old,self.new),name)
             self.replace(name,(self.old/name).read_text())
@@ -90,11 +89,12 @@ class SafeRelease(unittest.TestCase):
     def test_catalog_upgrade_keeps_unchanged_vendor_services_running(self):
         for before, after, expected in (('1.6.1','1.7.0',True), ('1.7.0','1.7.1',True),
                                         ('1.7.1','1.7.2',True), ('1.7.2','1.7.3',True),
-                                        ('1.5.4','1.7.0',False), ('1.7.0','1.8.0',False),
+                                        ('1.5.4','1.7.0',False), ('1.7.0','1.8.0',True), ('1.7.10','1.8.0',True),
+                                        ('1.6.1','1.8.0',False), ('1.7.0','1.9.0',False),
                                         ('1.7.0','1.6.1',False)):
             for root, number in ((self.old,before),(self.new,after)):
                 (root/'components').write_text('both\n')
-                (root/'versions').write_text(f'UniFi Gateway {number} · arm64 · AdGuard Home v1.0.3 · Tailscale 1.106.6\n')
+                (root/'versions').write_text(f'UniFi Gateway {number} · arm64 · AdGuard Home v1.0.3 · Headscale 1.106.6\n')
                 up.refresh_manifest(root,self.names)
             self.assertEqual(up.menu_only(self.old,self.new),expected,(before,after))
             self.replace('dns.service','new DNS unit')
@@ -102,8 +102,8 @@ class SafeRelease(unittest.TestCase):
             self.replace('dns.service','dns.service')
     def test_missing_live_network_app_files_prevent_hot_switch(self):
         for root,number in ((self.old,'1.6.1'),(self.new,'1.7.0')):
-            (root/'components').write_text('adguard+stopliga+tailscale\n')
-            (root/'versions').write_text(f'UniFi Gateway {number} · arm64 · AdGuard Home v1.0.3 · Tailscale 1.106.6 · Local stopliga 0.1.1\n')
+            (root/'components').write_text('adguard+headscale+stopliga\n')
+            (root/'versions').write_text(f'UniFi Gateway {number} · arm64 · AdGuard Home v1.0.3 · Headscale 1.106.6 · Local stopliga 0.1.1\n')
             up.refresh_manifest(root,self.names)
         self.assertFalse(up.menu_only(self.old,self.new))
 
@@ -114,9 +114,9 @@ class SafeRelease(unittest.TestCase):
             (root/'local').mkdir()
             for name in self.names:
                 if name.startswith('local/'):(root/name).write_text(name)
-            (root/'components').write_text('adguard+movistar+stopliga+tailscale\n')
+            (root/'components').write_text('adguard+headscale+movistar+stopliga\n')
             (root/'versions').write_text(
-                f'UniFi Gateway {manager} · arm64 · AdGuard Home v1.0.3 · Tailscale 1.106.6'
+                f'UniFi Gateway {manager} · arm64 · AdGuard Home v1.0.3 · Headscale 1.106.6'
                 ' · Local movistar 0.2.1 · Local stopliga 0.1.1\n')
             up.refresh_manifest(root,self.names)
 
@@ -129,15 +129,16 @@ class SafeRelease(unittest.TestCase):
         self.assertEqual(up.restart_scope(self.old,self.new),'adguard')
         self.replace('local/movistar.py','new network app')
         self.replace('local/stopliga.py','new policy app')
-        self.replace('ts_options.py','on-demand settings')
         self.assertEqual(up.restart_scope(self.old,self.new),'adguard+movistar+stopliga')
+        self.replace('hs_options.py','settings used at each start')
+        self.assertEqual(up.restart_scope(self.old,self.new),'@all')
 
-    def test_unused_dashboard_does_not_restart_tailscale(self):
+    def test_unused_dashboard_does_not_restart_headscale(self):
         self.names=['architecture','components','manage','versions','updates.service','on-boot','open',
-                    'tailscale','tailscaled','tailscale.service','ts_options.py','updates.py','ui/panel_access.py']
+                    'headscale','headscale.service','hs_options.py','derp.map','updates.py','ui/panel_access.py']
         for root in (self.old,self.new):
-            (root/'components').write_text('tailscale')
-            (root/'versions').write_text('UniFi Gateway 1.7.1 · arm64 · Tailscale 1.106.6')
+            (root/'components').write_text('headscale')
+            (root/'versions').write_text('UniFi Gateway 1.7.1 · arm64 · Headscale 1.106.6')
             (root/'ui/panel_access.py').write_text(root.name)
             up.refresh_manifest(root,self.names)
         self.assertEqual(up.restart_scope(self.old,self.new),'@none')
@@ -178,7 +179,7 @@ class SafeRelease(unittest.TestCase):
     def test_runtime_changes_are_scoped_for_every_combination(self):
         self.network_installation()
         runtime={'adguard':'lan.py','movistar':'local/movistar.service',
-                 'stopliga':'local/stopliga.py','tailscale':'tailscaled'}
+                 'stopliga':'local/stopliga.py','headscale':'headscale'}
         for size in range(1,len(runtime)+1):
             for keys in combinations(runtime,size):
                 with self.subTest(keys=keys):
@@ -195,7 +196,7 @@ class SafeRelease(unittest.TestCase):
         (self.new/'local/stopliga.py').write_text('changed after packaging')
         with self.assertRaisesRegex(ValueError,'modified'):
             up.restart_scope(self.old,self.new)
-        self.replace('components','adguard+movistar+tailscale\n')
+        self.replace('components','adguard+headscale+movistar\n')
         self.assertEqual(up.restart_scope(self.old,self.new),'@all')
 
     def test_passive_app_templates_only(self):
@@ -218,12 +219,12 @@ class SafeRelease(unittest.TestCase):
         self.assertFalse(up.menu_only(self.new,self.old))
         with self.assertRaisesRegex(ValueError,'older'):up.retain_newer(self.new,self.old)
     def test_reject_partial_manifest(self):
-        up.refresh_manifest(self.new,[n for n in self.names if n!='tailscaled'])
+        up.refresh_manifest(self.new,[n for n in self.names if n!='headscale'])
         self.assertFalse(up.menu_only(self.old,self.new))
-        up.refresh_manifest(self.old,[n for n in self.names if n!='tailscaled'])
+        up.refresh_manifest(self.old,[n for n in self.names if n!='headscale'])
         self.assertFalse(up.menu_only(self.old,self.new))
     def test_untracked_change(self):
-        (self.old/'tailscaled').write_text('unexpected change')
+        (self.old/'headscale').write_text('unexpected change')
         with self.assertRaisesRegex(ValueError,'modified'):up.menu_only(self.old,self.new)
     def test_manifest_paths_must_be_unique_and_canonical(self):
         body=(self.old/'SHA256SUMS').read_text()
@@ -260,48 +261,6 @@ class SafeRelease(unittest.TestCase):
             self.assertEqual(up.remaining(40,data),0)
         for obj in [True,None,[],{'time':False,'ok':True},{'time':0,'ok':'x'}]:
             self.assertTrue(up.due(45,obj))
-
-class Routing(unittest.TestCase):
-    def test_local_status_omits_peers_and_falls_back_on_older_clients(self):
-        status={"BackendState":"Running","Self":{"Online":True,"ExitNodeOption":True}}
-        for legacy in (False,True):
-            responses=([ValueError("old client")] if legacy else [])+[json.dumps(status),json.dumps(prefs())]
-            with patch.object(ts,"ts",side_effect=responses) as run:
-                result=ts.check()
-                self.assertTrue(result["online"] and result["exit_ready"])
-                expected=[("status","--json","--peers=false")]
-                if legacy:expected.append(("status","--json"))
-                self.assertEqual([x.args for x in run.call_args_list],expected+[("debug","prefs")])
-
-    def test_both_connector_formats(self):
-        for k,v in [('AdvertiseConnector',True),('AppConnector',{'Advertise':True}),('AppConnector','unknown'),
-                    ('AppConnector',{'Advertise':'false'}),('NetfilterMode',False)]:
-            self.assertFalse(ts.public('Running',prefs(**{k:v}))['protected'])
-        self.assertTrue(ts.public('Running',prefs(AppConnector={'Advertise':False}))['protected'])
-    def test_report_active_and_fallback(self):
-        status={'BackendState':'Running','Self':{'Online':True,'ExitNodeOption':True,
-               'PrimaryRoutes':['10.24.0.0/23'],'KeyExpiry':'2099-01-01','ID':'DO_NOT_PRINT'},
-               'Peer':{'NOT_IN_REPORT':{'Online':True}}}
-        options=prefs(ShieldsUp=False,AdvertiseRoutes=['10.24.0.0/23','192.168.0.0/24','0.0.0.0/0','::/0'])
-        with contextlib.redirect_stdout(io.StringIO()) as out,patch.object(ts,'ts',side_effect=[json.dumps(status),json.dumps(options)]),patch.object(ts,'run',return_value=''):
-            ts.report()
-        txt=out.getvalue()
-        self.assertIn('10.24.0.0/23 · primary',txt)
-        self.assertIn('192.168.0.0/24 · primary status unconfirmed',txt)
-        self.assertIn('approved',txt)
-        self.assertIn('No default IPv6 route',txt)
-        self.assertIn('key expires',txt)
-        for marker in ('EXCLUDED','NOT_IN_REPORT','DO_NOT_PRINT'):self.assertNotIn(marker,txt)
-    def test_report_no_false_confirmation(self):
-        status={'BackendState':'Running','Self':{}}
-        options=prefs(ShieldsUp=False,AdvertiseRoutes=['0.0.0.0/0','::/0'],AutoUpdate={'Apply':True})
-        with contextlib.redirect_stdout(io.StringIO()) as out,patch.object(ts,'ts',side_effect=[json.dumps(status),json.dumps(options)]),patch.object(ts,'run',return_value='default dev eth0'):
-            ts.report()
-        self.assertNotIn('approved',out.getvalue())
-        self.assertNotIn('No default IPv6 route',out.getvalue())
-        self.assertIn('pending',out.getvalue())
-        self.assertIn('updater',out.getvalue())
-
 
 class ManagerUpdates(unittest.TestCase):
     def setUp(self):
@@ -530,12 +489,12 @@ class ManagerUpdates(unittest.TestCase):
             up.record(True,'no releases')
             clock.return_value=87400
             self.assertEqual(up.schedule(),'manager')
-            for selection in ('adguard+stopliga','movistar+tailscale','movistar+stopliga'):
+            for selection in ('adguard+stopliga','headscale+movistar','movistar+stopliga'):
                 (self.current/'components').write_text(selection)
                 self.assertEqual(up.schedule(),'manager')
             clock.return_value=91000
             self.assertEqual(up.schedule(),'manager')
-            (self.current/'components').write_text('movistar+stopliga+tailscale')
+            (self.current/'components').write_text('headscale+movistar+stopliga')
             self.assertEqual(up.schedule(),'both')
             (self.data/'autoupdate').unlink()
             self.assertEqual(up.schedule(),900)

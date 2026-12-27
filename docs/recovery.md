@@ -12,7 +12,7 @@ Queries can fail briefly or go unfiltered. UniFi needs a working upstream DNS se
 
 1. Open **Status and diagnostics**.
 2. Run [both DNS checks](installation.md#check-dns-before-changing-dhcp) from a selected client.
-3. Check the dashboard, [Tailscale](tailscale.md#check-approvals) and [Site Manager](https://unifi.ui.com/).
+3. Check the dashboard, [Headscale](headscale.md#check-the-server) and [Site Manager](https://unifi.ui.com/).
 
 Startup recovery uses local files. It retries after 90 seconds of uptime and every five minutes. **If firmware removes every startup entry, run Repair manually.** Lost persistent data requires an external backup.
 
@@ -31,6 +31,6 @@ Choose **Maintenance → Repair after a reboot or update → Repair**. Recovery 
 
 ## Roll back or uninstall
 
-- **Roll back to the previous version** restores a verified backup with the same apps. Newer AdGuard settings may be lost. Rollback cannot undo adding a second app.
-- **Uninstall and keep data** stops all managed services. Restore client DNS first. Credentials and Tailscale identity remain in `/data/ucg-fiber`. Keep this folder private.
+- **Roll back to the previous version** restores a verified backup with the same apps. Newer AdGuard settings may be lost. If the Headscale version changes, its users and devices also return to that backup. Rollback cannot undo adding a second app.
+- **Uninstall and keep data** stops all managed services. Restore client DNS first. Credentials and the Headscale database remain in `/data/ucg-fiber`. Keep this folder private.
 - [Delete one app](maintenance.md#remove-an-app) to remove its active data.

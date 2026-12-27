@@ -10,7 +10,7 @@ If the name is taken, the gateway is read-only or you have an older version, run
 
 ## Add another app
 
-Choose an **Available** app, review its settings and select **Install**. The local menu sets up one app at a time. Existing apps keep running. AdGuard Home and Tailscale downloads need internet access.
+Choose an **Available** app, review its settings and select **Install**. The local menu sets up one app at a time. Existing apps keep running. AdGuard Home and Headscale downloads need internet access.
 
 ![Add an app](screenshots/add.png)
 
@@ -31,10 +31,11 @@ On UniFi Debug consoles that report no size, the menu measures the screen when i
 | Find the dashboard URL | [AdGuard Home](screenshots/adguard-menu.png) → **Dashboard URL and sign-in** |
 | Pause filtering and keep the dashboard | **AdGuard Home → Remove DNS rules from port 53** |
 | Resume filtering | **AdGuard Home → Enable DNS for configured networks** |
-| Check routes | [Tailscale](screenshots/tailscale-menu.png) → **View status and advertised routes** |
+| Check VPN devices and routes | [Headscale](screenshots/headscale-menu.png) → **View status and devices** |
+| Add a phone or computer to the VPN | **Headscale** → **Add a device** |
 | Check TV and phone setup | [Movistar Triple VLAN](movistar.md) → **Check network setup** |
 | Check the VPN policy | [StopLiga](stopliga.md) → **View policy and status** or **Sync now** |
-| Update one app | **AdGuard Home** or **Tailscale** → **Check for updates** → **Update** |
+| Update one app | **AdGuard Home** or **Headscale** → **Check for updates** → **Update** |
 | Switch daily software updates on or off | **Preferences → Automatic updates → Enable** or **Disable** |
 
 The UniFi cloud checks test connectivity. Confirm the site in [Site Manager](https://unifi.ui.com/).
@@ -45,7 +46,7 @@ Update AdGuard blocklists in the dashboard. Use the gateway menu to update the a
 
 Select **AdGuard Home → Change DNS networks**. Toggle configured sources with **Space**, then **Continue → Apply**. To add a new source, back up your settings and reinstall AdGuard.
 
-Keep the selection unchanged to [check DHCP](installation.md#check-dns-before-changing-dhcp) without applying changes. Manage [Tailscale DNS](tailscale.md#dns) separately.
+Keep the selection unchanged to [check DHCP](installation.md#check-dns-before-changing-dhcp) without applying changes. [Headscale DNS](headscale.md#dns) is separate.
 
 ## Change dashboard access
 
@@ -59,12 +60,12 @@ Keep a management device on the list. Reserve its IP and test from both allowed 
 
 Open `unifistore` and choose **Preferences → Automatic updates**. Select **Enable** or **Disable**. The menu refreshes and shows the saved setting for the store and all installed apps.
 
-- **On** (default for new installations) checks for and installs verified stable releases every 24 hours. StopLiga and Movistar ship with the store. AdGuard Home and Tailscale come from their vendors. Major version changes require review.
+- **On** (default for new installations) checks for and installs verified stable releases every 24 hours. StopLiga and Movistar ship with the store. AdGuard Home and Headscale come from their official GitHub releases. Major version changes require review. Headscale moves up one minor version at a time.
 - **Off** keeps manual updates available. DNS filtering, AdGuard list refreshes, StopLiga policy checks and offline recovery keep working.
 - **Upgrading from 1.7.7 or earlier** with StopLiga or Movistar requires one run of [Quick start](../README.md#quick-start) and **Updates → Update and keep selected apps and data**. If the old settings differed, automatic updates start off. Choose **Enable** to opt in. Adding an app or running Repair keeps the current setting.
-- **Manual update** — Choose **Maintenance → Check for store updates → Update**. For AdGuard Home or Tailscale, choose the app and select **Check for updates**.
+- **Manual update** — Choose **Maintenance → Check for store updates → Update**. For AdGuard Home or Headscale, choose the app and select **Check for updates**.
 
-The installer verifies the package before stopping services. Changes to the menu alone keep apps running. An app restart may briefly interrupt service. UniFi can answer DNS queries without filtering while AdGuard restarts. Check DNS, the dashboard, Tailscale and Site Manager afterward.
+The installer verifies the package before stopping services. Changes to the menu alone keep apps running. An app restart may briefly interrupt service. UniFi can answer DNS queries without filtering while AdGuard restarts. Check DNS, the dashboard, Headscale and Site Manager afterward.
 
 A manual rollback turns automatic updates off for everything so the rejected version stays uninstalled. Re-enable them when ready.
 
@@ -72,18 +73,11 @@ When running the downloaded installer, choose **Maintenance → Update and keep 
 
 ### Upgrading an older DNS redirect
 
-<details>
-<summary>Only for the retired Tailscale DNS integration or version 1.4.13 and earlier</summary>
-
-Back up first. Run the [installer](../README.md#quick-start) and choose **Updates → Update and keep selected apps and data**.
-
-An active legacy redirect blocks automatic upgrades. Choose **Cancel** to keep it. **Remove and update** permanently removes the redirect even if the update fails. Tailscale may restart. Account DNS stays unchanged, but remote queries may bypass AdGuard. Test remote filtering separately.
-
-</details>
+Versions 1.4.13 and earlier of the original store could redirect Tailscale DNS to AdGuard. This fork stops without changes if it finds that redirect. Remove it with the [original store](https://github.com/jcastro/unifi-app-store) first.
 
 ## Remove an app
 
-Back up first. Select the app and confirm **Delete**. This erases its active data and disables rollback. Other apps and separate backups remain. Remove old Tailscale devices separately in [Machines](https://login.tailscale.com/admin/machines).
+Back up first. Select the app and confirm **Delete**. This erases its active data and disables rollback. Other apps and separate backups remain. Deleting Headscale also erases its users, devices and keys. Remove the port forward in UniFi yourself.
 
 Deleting the last app removes the manager. The catalog stays open until you quit. Afterward use [Quick start](../README.md#quick-start).
 

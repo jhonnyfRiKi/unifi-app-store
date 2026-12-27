@@ -24,7 +24,7 @@ class GuidedCLI(unittest.TestCase):
                         timeout=15, capture_output=True)
         self.assertNotIn('Traceback', result.stderr)
         self.assertNotIn('Password ·', result.stdout)
-        self.assertNotIn('login.tailscale.com/', result.stdout)
+        self.assertNotIn('--auth-key', result.stdout)
         if complete:
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('No changes were made', result.stdout)
@@ -34,7 +34,7 @@ class GuidedCLI(unittest.TestCase):
         return result.stdout
 
     def test_only_one_app_and_one_basic_question(self):
-        titles = ['AdGuard Home', 'Tailscale', 'Local summary']
+        titles = ['AdGuard Home', 'Headscale', 'Local summary']
         for index,title in enumerate(titles,1):
             with self.subTest(app=title):
                 text=self.demo([str(index),'','1'])
@@ -46,8 +46,8 @@ class GuidedCLI(unittest.TestCase):
                 self.assertIn('On the gateway, downloads',summary)
                 for other in titles:
                     self.assertEqual(other in summary,other==title)
-                self.assertIn(['Dashboard access · All eligible LANs','No incoming connections','Every 5 minutes'][index-1],summary)
-                for extra in ('Allow incoming','Share any','Network numbers','E1, E2'):
+                self.assertIn(['Dashboard access · All eligible LANs','Install without a public address','Every 5 minutes'][index-1],summary)
+                for extra in ('Local TCP port','Domain for device names','E1, E2'):
                     self.assertNotIn(extra,before)
 
     def test_multiple_choices_never_enter_setup(self):
@@ -64,7 +64,6 @@ class GuidedCLI(unittest.TestCase):
             with self.subTest(word=word):
                 text = self.demo(['1','',word])
                 self.assertNotIn('On the gateway, downloads',text)
-                self.assertNotIn('approve a private link',text)
 
     def test_closed_input_at_each_question(self):
         for n in range(1,4):
@@ -75,7 +74,7 @@ class GuidedCLI(unittest.TestCase):
 
 class MinimalGateway(unittest.TestCase):
     def test_debug_never_prompts_for_device_ip(self):
-        for apps in ('adguard','tailscale','both'):
+        for apps in ('adguard','headscale','both'):
             for known in (True,False):
                 with self.subTest(apps=apps,known=known),tempfile.TemporaryDirectory() as tmp:
                     selected = compat.REGISTRY.members(apps)

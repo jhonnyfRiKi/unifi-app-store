@@ -20,11 +20,11 @@ FILES = """
 Install.command Copy-Command.command command.py install.sh setup.sh wizard.py selector.py install-gateway.sh router.py gateway/open gateway/updates.py gateway/updates.service UCG-Fiber.command compat.py ucg.py profile_import.py panel_access.py
 gateway/movistar.py gateway/movistar.service docs/movistar.md tests/test_movistar.py
 gateway/stopliga.py gateway/stopliga.service docs/stopliga.md tests/test_stopliga.py
-gateway/local.service examples/summary.py gateway/__init__.py gateway/manage gateway/adguard.service gateway/dns.service gateway/tailscale.service gateway/panel.service gateway/panel.socket gateway/on-boot gateway/exercise gateway/lan.py gateway/ts_options.py
+gateway/local.service examples/summary.py gateway/__init__.py gateway/manage gateway/adguard.service gateway/dns.service gateway/headscale.service gateway/panel.service gateway/panel.socket gateway/on-boot gateway/exercise gateway/lan.py gateway/hs_options.py gateway/derp.map
 helper/main.go helper/LICENSE-Go helper/ucg-amd64 helper/ucg-arm helper/ucg-arm64
 tools/build_package.py
 tests/test_shortcut.py tests/test_memory.py tests/test_busy_views.py
-tests/test_addition.py tests/test_boot.py tests/test_catalog.py tests/test_extensions.py tests/test_compat.py tests/test_continuity.py tests/test_dhcp.py tests/test_diagnostics.py tests/test_menu.py tests/test_options.py tests/test_panel_access.py tests/test_pack.py tests/test_profiles.py tests/test_quiet_probe.py tests/test_walkthrough.py tests/test_recovery.py tests/test_router.py tests/test_app_independence.py tests/test_ucg.py tests/test_usage.py tests/test_wizard.py tests/test_unified_updates.py
+tests/test_addition.py tests/test_boot.py tests/test_catalog.py tests/test_extensions.py tests/test_compat.py tests/test_continuity.py tests/test_dhcp.py tests/test_diagnostics.py tests/test_menu.py tests/test_headscale.py tests/test_options.py tests/test_panel_access.py tests/test_pack.py tests/test_profiles.py tests/test_quiet_probe.py tests/test_walkthrough.py tests/test_recovery.py tests/test_router.py tests/test_app_independence.py tests/test_ucg.py tests/test_usage.py tests/test_wizard.py tests/test_unified_updates.py
 """.split()
 EXECUTABLE = set("""
 Copy-Command.command Install.command UCG-Fiber.command command.py gateway/open gateway/manage gateway/on-boot

@@ -117,15 +117,15 @@ recover_filter() {
     wait_rules
 }
 
-recover_tailscale() {
-    verify_files tailscale tailscaled tailscale.service ts_options.py
-    check_ts_conflict
-    [[ -d $D/ts && ! -L $D/ts && -s $D/ts/tailscaled.state && ! -L $D/ts/tailscaled.state ]] ||
-        die 'Missing Tailscale state. Review the saved identity.'
-    ensure_definition "$C/tailscale.service" "$TS"
-    ensure_running "$TS"
-    # No login, re-enrollment, DNS change or resume on behalf of the user.
-    python3 -IB "$C/ts_options.py" validate
+recover_headscale() {
+    verify_files headscale headscale.service hs_options.py derp.map
+    check_hs_conflict
+    [[ -d $D/hs && ! -L $D/hs && -s $D/hs/db.sqlite && ! -L $D/hs/db.sqlite && -s $D/hs/noise_private.key ]] ||
+        die 'Missing Headscale data. Review the saved server identity.'
+    ensure_definition "$C/headscale.service" "$HS"
+    ensure_running "$HS"
+    # No new settings, users or keys on behalf of the user.
+    python3 -IB "$C/hs_options.py" validate
 }
 
 recover_local() {
@@ -188,7 +188,7 @@ recover() {
         return
     fi
     recover_one 'startup timer' recover_timer
-    if has_ts; then recover_one Tailscale recover_tailscale; fi
+    if has_hs; then recover_one Headscale recover_headscale; fi
     if has_ag; then
         recover_one AdGuard recover_adguard
         recover_one DNS recover_filter

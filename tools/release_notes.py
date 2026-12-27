@@ -9,7 +9,8 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO = 'https://github.com/jcastro/unifi-app-store'
+REPO = 'https://github.com/jhonnyfRiKi/unifi-app-store'
+UPSTREAM = 'https://github.com/jcastro/unifi-app-store'
 
 
 def section(log, version):

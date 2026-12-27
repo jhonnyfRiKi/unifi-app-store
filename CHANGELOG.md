@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.8.0](https://github.com/jhonnyfRiKi/unifi-app-store/releases/tag/v1.8.0) · 2026-12-27
+
+**Headscale replaces Tailscale in this fork**
+
+- **Headscale** runs the control server for your own VPN on the gateway. Devices use the official Tailscale apps. The gateway does not join the VPN.
+- **Public address** is optional during setup. Use a port forward with an automatic Let's Encrypt certificate, or your own reverse proxy. The installer never changes the firewall.
+- **Add a device** creates users, one-time keys and approvals for browser codes. The menu also approves networks and exit nodes, removes devices and turns off public access.
+- **Updates** move Headscale up one minor version at a time. The manager saves its database first and restores it on rollback.
+- **Requirements** are an ARM64 or x86-64 gateway. Headscale has no official 32-bit ARM build.
+- **Coming from the original store with Tailscale?** Delete Tailscale there first. This version does not take over that installation.
+- Headscale has not been tested on UniFi hardware yet. [See the test scope](https://github.com/jhonnyfRiKi/unifi-app-store/blob/v1.8.0/TESTING.md#headscale).
+
+Versions 1.7.10 and earlier belong to the [original project](https://github.com/jcastro/unifi-app-store) by Jonatan Castro.
+
 ## [1.7.10](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.10) · 2026-12-26
 
 **Movistar Triple VLAN now explains why setup cannot continue**

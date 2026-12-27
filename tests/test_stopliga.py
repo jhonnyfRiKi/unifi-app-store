@@ -888,7 +888,7 @@ class Menu(unittest.TestCase):
                 key.assert_not_called()
                 for text in ('Jonatan Castro (@jcastro)',expected,'No changes were made'):
                     self.assertIn(text,out.getvalue())
-                self.assertNotIn('Tailscale would ask',out.getvalue())
+                self.assertNotIn('Headscale would ask',out.getvalue())
 
     def test_no_visible_secret_input_fallback(self):
         with patch('getpass.getpass',side_effect=getpass.GetPassWarning()),redirect_stdout(io.StringIO()):
@@ -914,7 +914,7 @@ class Menu(unittest.TestCase):
     def test_add_and_remove_from_every_other_selection(self):
         # Use the real store manifest and controller code. Stand in only for
         # downloaded vendor executables so this also runs without a network.
-        others=['adguard','tailscale','movistar']
+        others=['adguard','headscale','movistar']
         for n in range(1,4):
             for selected in itertools.combinations(others,n):
                 profile=wizard.REGISTRY.encode(selected)

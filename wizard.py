@@ -25,7 +25,7 @@ import textwrap
 import ucg
 from gateway.lan import dhcp_records, probe, validate as validate_dns
 
-from compat import OS_VERSION, NETWORK_VERSION, NETWORK_APPS, REGISTRY, Registry, LocalService, SAMPLE_SERVICE, BUILTINS
+from compat import OS_VERSION, NETWORK_VERSION, NETWORK_APPS, REGISTRY, Registry, LocalService, SAMPLE_SERVICE, BUILTINS, unavailable
 import selector
 
 # Dark and light 256-colour palettes, then the terminal's own basic colours.
@@ -120,6 +120,11 @@ def note(text, pad=2, tone='plain'):
 def detail(label, value, tone='title'):
     """Keep long URLs and credentials intact, including on narrow consoles."""
     block(_detail,label,value,tone)
+
+
+def command(text):
+    """Keep a command on one logical line. A wrapped copy would run only its first part."""
+    block(lambda line:['','  '+ink(line,'accent'),''],text)
 
 
 class TerminalView:
@@ -422,13 +427,6 @@ def ask_valid(prompt, default, parse):
             return parse(raw)
         except ValueError as exc:
             note(str(exc).rstrip('.')+'. Try again or press Ctrl+C to cancel.',tone='gold')
-
-def node_name(default):
-    def parse(name):
-        if not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',name):
-            raise ValueError('Use 1 to 63 lowercase letters, digits or hyphens. Start and end with a letter or digit.')
-        return name
-    return ask_valid('Tailscale device name',default,parse)
 
 def choice(prompt, labels, default=1, *, sections=None, destructive=()):
     heading(prompt)
@@ -831,31 +829,52 @@ def enable_dns(ssh,host,scopes,before,doctor):
     show_dhcp(ssh,scopes)
 
 
-def yn(prompt,default=False):
-    return choice(prompt,['No','Yes'],default=2 if default else 1)==2
+def hs_summary(info):
+    """Show the private view of the control server. Names are already checked."""
+    settings=info['settings']
+    state={'Running':'on','NotConfigured':'no public address','Unavailable':'not answering'}[info['state']]
+    heading('Headscale · '+state)
+    if settings:hs_details(settings)
+    else:note('Only this gateway can reach the server. Set a public address to add devices.',tone='muted')
+    if info['state']=='Unavailable':
+        note('The service does not answer. Open Status and diagnostics.',tone='gold')
+        return
+    detail('Users',', '.join(user['name'] for user in info['users']) or 'none')
+    if not info['nodes']:note('No devices yet.',tone='muted')
+    for node in info['nodes']:
+        detail(node_label(node),('online' if node['online'] else 'offline')+
+               (' · '+node['addresses'][0] if node['addresses'] else ''),'green' if node['online'] else 'plain')
+        for route in route_choices(node):
+            note(route_label(route)+' · '+('approved' if approved(node,route) else 'waiting for approval'),pad=4,
+                 tone='plain' if approved(node,route) else 'gold')
 
-def share_selection(text,nets):
-    if text.strip()=='0':return []
-    raw=text.split(',')
-    if len(raw)>16 or any(v.strip() not in {str(n+1) for n in range(len(nets))} for v in raw):
-        raise ValueError('Enter 0 for none or up to 16 LAN numbers separated by commas.')
-    result=[str(nets[int(v)-1].network) for v in raw]
-    ucg.advertised(result)
-    return result
 
-def ts_summary(info, *, proposal=False):
-    def yes(v):return 'yes' if v else 'no'
-    state={'Running':'connected','NeedsLogin':'not linked','Stopped':'paused',
-           'NeedsMachineAuth':'awaiting approval','Starting':'connecting','NoState':'starting'}
-    label='settings unconfirmed' if proposal else state.get(info['state'],'unknown')
-    heading('Tailscale · '+label+' · '+(info['hostname'] or 'automatic name'))
-    detail('Allow incoming connections',yes(info['incoming']))
-    detail('Share local networks',', '.join(info['subnets']) or 'none')
-    detail('Offer internet access',yes(info['exit_node']))
-    if info['protected']:
-        note('UniFi DNS, routes and rules stay unchanged. Tailscale SSH is off.',tone='muted')
-    else:
-        note('External settings detected. Check the node before making changes.',tone='gold')
+def hs_details(settings):
+    detail('Public address',settings['url'],'accent')
+    detail('Certificate',"Let's Encrypt, automatic" if settings['mode']=='acme' else 'Your reverse proxy at '+settings['proxy'])
+    detail('Listens on',f"{settings['address']} · TCP {settings['port']}")
+    detail('Device names','*.'+settings['domain'])
+
+
+def node_label(node):
+    return f"{node['id']} · {node['name']} · {node['user']}"
+
+
+EXIT_ROUTES=('0.0.0.0/0','::/0')
+
+
+def route_choices(node):
+    """Clients need both default routes for an exit node, so offer them as one option."""
+    offered=[route for route in node['offered'] if route not in EXIT_ROUTES]
+    return offered+(['exit'] if set(EXIT_ROUTES)<=set(node['offered']) else [])
+
+
+def approved(node,route):
+    return set(EXIT_ROUTES if route=='exit' else [route])<=set(node['approved'])
+
+
+def route_label(route):
+    return 'Exit node' if route=='exit' else 'Network '+route
 
 
 def status_line(line):
@@ -864,11 +883,11 @@ def status_line(line):
     if re.fullmatch(r'ucgf-\S+ failed / \S+',line):
         tone='error'
     elif ('unconfirmed' in line or line.startswith(('Warning · ', '· Check ', '· HTTPS certificate expires ',
-            '· Tailscale · NeedsLogin', '· Tailscale · Stopped')) or
+            '· Headscale · NotConfigured')) or
             re.fullmatch(r'ucgf-\S+ inactive / \S+',line)):
         tone='gold'
     elif (line in ('· AdGuard Home · DNS blocking verified over UDP and TCP · private dashboard HTTP 401',
-                   '· DNS rules verified on all selected networks', '· Tailscale · Running',
+                   '· DNS rules verified on all selected networks', '· Headscale · Running',
                    '· Updates every 24 hours · active','· App updates every 24 hours · active',
                    '· Manager updates every 24 hours · active') or
           re.fullmatch(r'ucgf-\S+ active / enabled',line)):
@@ -892,12 +911,11 @@ def display_status(output, *, preparing=False):
             # Show individual socket bindings only in diagnostics.
             continue
         if line.startswith('{'):
-            try:info=ucg.ts_info(line)
+            try:info=ucg.hs_info(line)
             except ValueError:pass
             else:
-                if not (preparing and info['state']=='NeedsLogin' and info['protected']
-                        and not info['subnets'] and not info['exit_node'] and not info['incoming']):
-                    ts_summary(info)
+                if not (preparing and info['state']=='NotConfigured' and not info['users']):
+                    hs_summary(info)
                 continue
         if line.startswith('[{'):
             try:
@@ -945,18 +963,11 @@ def status_summary(output, *, failed=False):
         elif not rules and dns==('inactive','disabled') and not after('[{') and not after('· Selective DNS '):
             add('AdGuard','On · LAN filtering off','gold')
         else:add('AdGuard','LAN filtering unconfirmed','gold')
-    node=after('· Tailscale · ')
-    if node or 'tailscale' in services or 'Tailscale ' in versions:
-        states={'Running':'Connected','NeedsLogin':'Not linked','NeedsMachineAuth':'Awaiting approval',
-                'Stopped':'Paused','Starting':'Connecting'}
-        if services.get('tailscale',('active',))[0]!='active':node=''
-        add('Tailscale',states.get(node,'Check connection'),'green' if node=='Running' else 'gold')
-    if node:
-        for line in lines:
-            if not line.startswith('{'):continue
-            try:info=ucg.ts_info(line)
-            except ValueError:continue
-            if not info['protected']:add('Tailscale','Review external settings','gold')
+    node=after('· Headscale · ')
+    if node or 'headscale' in services or 'Headscale ' in versions:
+        states={'Running':'On','NotConfigured':'No public address'}
+        if services.get('headscale',('active',))[0]!='active':node=''
+        add('Headscale',states.get(node,'Check service'),'green' if node=='Running' else 'gold')
     policy=after('StopLiga · ')
     if policy or 'Local stopliga ' in versions or 'app-stopliga' in services:
         known=re.fullmatch(r'(No active blocks|No matching destinations) · policy off · [0-9:]{8}',policy)
@@ -1084,258 +1095,212 @@ def wizard_status(ssh, *, preparing=False):
     ucg.execute(ssh,'status',status_view=render)
 
 
-def sharing_options(facts, info, *, installing=False):
-    """Edit a proposal locally. No node or account changes before confirmation."""
-    routes = set(info['subnets'])
-    labels = {}
-    for addr in eligible_lans(facts):
-        net = str(addr.network)
-        if addr.network.prefixlen < 16:
-            continue
-        dev = facts.addresses[str(addr)][0]
-        zone = facts.zones[dev].split('_')[1]
-        kind = {'GUEST':'Guest','LAN':'LAN'}.get(zone,'Local')
-        labels.setdefault(net, []).append(f'{net}  ·  {kind}  ·  router {addr.ip}')
-    nets = {k:v[0] for k,v in labels.items() if len(v)==1}
-    for net in sorted(routes):
-        nets.setdefault(net,net+'  ·  saved, check LAN')
-    name = info['hostname'] or 'unifi-gateway'
-    internet = info['exit_node']
-    incoming = info['incoming'] and not (routes or internet)
-    link = True
-    focus = 0
-    warning = ''
+def hs_error(exc):
+    """The gateway already printed the reason. A lost SSH connection still ends the menu."""
+    if isinstance(exc,sp.CalledProcessError) and exc.returncode==255:raise exc
+    if isinstance(exc,ValueError) and not isinstance(exc,json.JSONDecodeError):note(str(exc),tone='gold')
+    note('Not confirmed. Check the last message and Headscale → View status and devices.',tone='gold')
+
+
+def hs_settings(facts,host,previous=None):
+    """Collect one complete proposal. Nothing changes before the caller confirms it."""
+    from gateway.hs_options import validate
+    lans=[a for a in eligible_lans(facts) if len(facts.addresses[str(a)])==1]
+    addresses=sorted({str(a.ip) for a in lans},key=lambda a:(a!=host,int(ip.IPv4Address(a))))
+    if not addresses:raise SetupBlocked('No gateway LAN address available for Headscale.')
+    old=previous or {}
+    note('Devices need a public address with a domain name that points to this gateway.')
+    note('Headscale only serves your VPN. This gateway does not join it.',tone='muted')
+    modes=('acme','proxy')
+    mode=modes[choice('How do devices reach Headscale over HTTPS?',
+                      ["Port forward to this gateway · automatic Let's Encrypt certificate",
+                       'My own reverse proxy with a certificate'],modes.index(old.get('mode','acme'))+1)-1]
+    # A placeholder keeps every answer checked by the same rules as the gateway.
+    wanted=dict(url='https://vpn.example.com',mode=mode,address=addresses[0],port=10443,
+                domain='tailnet.internal',email='',proxy='192.168.1.2' if mode=='proxy' else '')
+    def field(name,prompt,default,convert=str):
+        def parse(raw):
+            return validate(dict(wanted,**{name:convert(raw)}))[name]
+        wanted[name]=ask_valid(prompt,default,parse)
+    field('url','Public address',old.get('url',''),lambda raw:raw if '://' in raw else 'https://'+raw)
+    if len(addresses)>1:
+        current=old.get('address')
+        wanted['address']=addresses[choice('Which gateway address receives the connections?',addresses,
+                                           addresses.index(current)+1 if current in addresses else 1)-1]
+    def local_port(raw):
+        value=ucg.port(raw)
+        if value in facts.busy and (value,wanted['address'])!=(old.get('port'),old.get('address')):
+            raise ValueError('Port in use on this gateway.')
+        return value
+    free=next(n for n in range(10443,10571) if n not in facts.busy)
+    field('port','Local TCP port on this gateway',str(old.get('port',free)),local_port)
+    if mode=='acme':
+        field('email',"Contact email for Let's Encrypt, optional",old.get('email',''))
+    else:
+        field('proxy','Private IP of the reverse proxy',old.get('proxy',''))
+    field('domain','Domain for device names',old.get('domain','tailnet.internal'))
+    return validate(wanted)
+
+
+def hs_forward(settings):
+    if settings['mode']=='acme':
+        note('Create a port forward in UniFi Network. This app never changes the firewall.',tone='gold')
+        note(f"WAN TCP 443 → {settings['address']} TCP {settings['port']}",tone='accent')
+        note('With zone-based rules, also allow External → Gateway for that local TCP port.')
+    else:
+        note(f"Point your proxy to http://{settings['address']}:{settings['port']} and enable WebSockets.",tone='gold')
+
+
+def hs_verify(run):
     while True:
-        required = bool(routes or internet)
-        rows = []
-        if info['state']=='NeedsLogin' and installing:
-            rows.append(('link',link,'Link my account','Open a private link after installation. Turn off to sign in later.'))
-        if link:
-            for net,label in nets.items():
-                rows.append((net,net in routes,'Share '+label,
-                    'Access devices on this LAN from outside home. Only share networks you trust.'))
-            rows.extend([
-                ('exit',internet,'Exit node','Let authorized devices browse the internet through this router.'),
-                ('incoming',required or incoming,'Incoming connections'+(' · required' if required else ''),
-                 'Let authorized Tailscale devices reach this router. Sharing a LAN or exit node needs this.'),
-                ('name',None,'Device name · '+name,'Press Space to rename this router in Tailscale.')])
-        rows.append(('continue',None,'Continue','Review the selected options before applying changes.'))
-        cols,height = selector.viewport()
-        limit = selector.content_width(cols)
-        short=height<17 or limit<56
-        count = max(1,height-(8 if short else 12))
-        start = max(0,min(focus-count//2,len(rows)-count))
-        next_page()
-        pair('  Tailscale','OPTIONS','accent')
-        if installing and not short:
-            note('Review your choices before the router downloads and installs Tailscale.')
-        if not nets and link and height>=12:
-            note('No eligible private LANs detected.',tone='gold')
-        if len(rows)>count and not short:
-            note(f'Option {focus+1} of {len(rows)}',tone='muted')
-        if not short:print()
-        for index,(_,value,label,_) in enumerate(rows[start:start+count],start):
-            mark = '   ' if value is None else '[x]' if value else '[ ]'
-            line = ('  › ' if index==focus else '    ')+mark+' '+label
-            print(ink(selector.fit(line,limit),'band' if index==focus else 'green' if value else 'plain'))
-        if height>10:print()
-        action,_,_,help_text = rows[focus]
-        note(warning or help_text,tone='gold' if warning else 'plain')
-        note('↑↓  Space  Tab  Esc Back' if short else
-             '↑ ↓ Move   Space Change   Tab Go to Continue   Enter Select   Esc Back',tone='muted')
-        print(ink('  Options > ','accent'),end='',flush=True)
-        with selector.keyboard() as fd:
-            if fd is None:raise ValueError('Terminal changed. Reopen setup.')
-            key=selector.read_command(fd,8)
-        if key=='RESIZE':continue
-        warning=''
-        if key in ('UP','DOWN'):
-            focus=(focus+(1 if key=='DOWN' else -1))%len(rows)
-        elif key=='TAB':
-            focus=0 if action=='continue' else len(rows)-1
-        elif key in ('','SPACE') and action!='continue':
-            if action=='link':link=not link
-            elif action=='exit':internet=not internet
-            elif action=='incoming':
-                if required:warning='Turn off LAN sharing and exit node first.'
-                else:incoming=not incoming
-            elif action=='name':
-                next_page()
-                heading('Tailscale · Device name')
-                name=node_name(name)
-            else:routes.symmetric_difference_update([action])
-        elif key in ('q','quit','ESC'):
-            if key=='ESC':resume_menu()
-            next_page()
-            return None
-        elif not key:
-            if not link:return {}
-            try:
-                if len(routes)>16:raise ValueError('Select up to 16 networks.')
-                ucg.advertised(sorted(routes))
-            except ValueError as exc:
-                warning=str(exc)
-                continue
-            next_page()
-            return dict(info,hostname=name,subnets=sorted(routes),exit_node=internet,incoming=required or incoming)
-        else:
-            warning='Select Continue with Enter to review your settings.'
-
-
-MACHINES='https://login.tailscale.com/admin/machines'
-
-
-def approval_check(run, wanted):
-    """Compare local preferences with the control plane view. Do not infer access."""
-    while True:
-        next_page()
-        heading('Tailscale · Connection check')
-        try:
-            result=run('ts-check')
-        except (ValueError,OSError,sp.SubprocessError):
-            note('Could not verify the node. Open Status and diagnostics or update the manager.',tone='gold')
-            note(MACHINES)
+        note('Checking the public address. The first certificate can take a minute.',tone='muted')
+        try:reachable=run('hs-check')
+        except (ValueError,OSError,sp.SubprocessError) as exc:
+            hs_error(exc)
             return
-        actual=result['settings']
-        online=actual['state']=='Running' and result['online']
-        detail('Account', 'connected' if online else actual['state']+' · connection unconfirmed')
-        detail('Device',actual['hostname'] or 'automatic')
-        pending=not online
-        if actual['state']=='NeedsMachineAuth':
-            note('Ask an administrator to approve this device in Machines.',tone='gold')
-        if not actual['protected']:
-            note('External settings detected. Check DNS, routes and SSH before continuing.',tone='gold')
-            pending=True
-        if any(actual[k]!=wanted[k] for k in ('hostname','incoming','exit_node')) or set(actual['subnets'])!=set(wanted['subnets']):
-            note('Saved options differ. Check Tailscale → Configure account, subnets and exit node.',tone='gold')
-            pending=True
-        detail('Incoming connections','on' if actual['incoming'] else 'off')
-        missing=[]
-        for net in sorted(set(wanted['subnets'])|set(actual['subnets'])):
-            if net not in actual['subnets']:
-                state='not advertised'
-            elif online and net in result['primary']:
-                state='active · primary'
-            else:
-                state='advertised · approval or standby unconfirmed'
-                missing.append(net)
-            detail(net,state)
-        exit_pending=actual['exit_node'] and not (online and result['exit_ready'])
-        detail('Exit node','off' if not actual['exit_node'] else
-               'advertised · approval unconfirmed' if exit_pending else 'available')
-        if missing or exit_pending:
-            pending=True
-            note('Machines → '+actual['hostname']+' → … → Edit route settings',tone='gold')
-            if missing:note('Enable the listed subnets. If already enabled, another router may be primary.')
-            if exit_pending:note('Enable “Use as exit node”.')
-            note('Save your changes. You may need a Tailscale administrator.')
-        if pending:note(MACHINES,tone='accent')
-        if not pending:note('Connected. The gateway reports the requested settings.',tone='green')
-        if actual['exit_node']:
-            note('On your phone or computer choose Exit Node → '+actual['hostname']+'.')
-        if actual['subnets'] or actual['exit_node']:
-            note('Test from another device off Wi-Fi. Access rules and internet connectivity are separate checks.',tone='muted')
-        if not pending:return
-        if not actions('Check again','Finish'):return
-
-
-def ts_proposal(facts,host,info,new):
-    if selector.reserved_rows:
-        wanted=sharing_options(facts,info)
-        if not wanted or wanted==info:return
-        return confirm_sharing(wanted,info,new)
-    name=node_name('unifi-gateway' if new else info['hostname'])
-    note('Incoming connections let devices authorized by your Tailscale policy initiate connections.')
-    note('Subnet routing and exit nodes require incoming connections. No WAN ports are opened.')
-    incoming=yn('Allow incoming Tailscale connections?',info['incoming'])
-    selected=[]
-    exit_node=False
-    if incoming:
-        if yn('Share any local networks with Tailscale?',bool(info['subnets'])):
-            nets=networks(facts,host)
-            describe(facts,nets)
-            current=[str(i+1) for i,a in enumerate(nets) if str(a.network) in info['subnets']]
-            default=','.join(current) if len(current)==len(info['subnets']) else ''
-            selected=ask_valid('Network numbers separated by commas or 0 for none',default or '0',
-                               lambda raw:share_selection(raw,nets))
-        exit_node=yn('Offer the gateway as an exit node?',info['exit_node'])
-    wanted=dict(info,hostname=name,subnets=selected,exit_node=exit_node,incoming=incoming)
-    return confirm_sharing(wanted,info,new)
-
-
-def confirm_sharing(wanted,info,new):
-    selected,exit_node=wanted['subnets'],wanted['exit_node']
-    heading('Proposed settings')
-    if new:print('The node will connect once you approve the Tailscale link.')
-    ts_summary(wanted,proposal=True)
-    if not new and wanted==info:
-        print('These settings already match.')
-        return
-    if info['subnets'] or info['exit_node']:
-        note('This replaces all current advertisements and withdraws any routes you omit.',tone='gold')
-    if selected or exit_node:
-        note('Check permissions, overlapping networks and Site Magic. Auto-approval can activate routes immediately.',tone='gold')
-    if exit_node:
-        note('Other authorized devices can use the public IP of this gateway for internet access.',tone='gold')
-    if not actions('Advertise' if selected or exit_node else 'Apply',safe_default=True):
-        print('Canceled. Previous settings kept.')
-        return
-    return wanted
-
-
-def apply_ts_proposal(run,facts,wanted,new):
-    name=wanted['hostname']
-    incoming=wanted['incoming']
-    exit_node=wanted['exit_node']
-    selected=wanted['subnets']
-    if new:
-        try:
-            ts_login(run,name)
-        except sp.CalledProcessError:
-            if not selector.reserved_rows:raise
-            note('Sign-in did not finish. The app is installed. Retry in Tailscale → Configure account, subnets and exit node.',tone='gold')
+        if reachable:
+            note('The public address answers with a valid certificate.',tone='green')
             return
-        if selector.reserved_rows:
-            note('Approve the link before checking the connection.')
-            if not actions('Check connection','Finish'):return
-            while run('ts-info')['state']!='Running':
-                next_page()
-                note('Connection pending. Check device approval for '+name+' in Machines.',tone='gold')
-                note(MACHINES)
-                note('Sharing options have not been applied.')
-                if not actions('Check again','Finish'):return
-    options=['--hostname',name]
-    if incoming:options.append('--allow-incoming')
-    if exit_node:options.append('--exit-node')
-    for subnet in selected:options+=['--subnet',subnet]
-    run('ts-options',*options)
-    if selector.reserved_rows:
-        approval_check(run,wanted)
+        note('The gateway could not open its own public address.',tone='gold')
+        note('Check public DNS and the port forward. Then open the address followed by /health from mobile data.')
+        if not actions('Check again','Continue'):return
+
+
+def hs_apply(run,settings):
+    options=[]
+    for name in ('url','mode','address','port','domain','email','proxy'):
+        if settings[name]!='':options+=['--'+name,str(settings[name])]
+    try:run('hs-options',*options)
+    except (ValueError,OSError,sp.SubprocessError) as exc:
+        hs_error(exc)
         return
-    if selected or exit_node:
-        print('Check approvals at https://login.tailscale.com/admin/machines and test from outside your LAN.')
+    hs_forward(settings)
+    if actions('Check public address','Finish'):hs_verify(run)
 
 
-def ts_advanced(run,facts,host,info,new):
-    wanted=ts_proposal(facts,host,info,new)
-    if wanted is not None:
-        apply_ts_proposal(run,facts,wanted,new)
-
-
-def ts_login(run,name):
+def hs_change(run,facts,host):
+    info=run('hs-info')
+    old=info['settings']
+    wanted=hs_settings(facts,host,old)
     next_page()
-    heading('Tailscale · Sign in')
-    note('Open the private link below and sign in. This screen waits for Tailscale.')
-    note('If your account requires device approval, ask an admin to approve '+name+' in Machines.')
-    note(MACHINES,tone='accent')
-    run('login','--hostname',name)
+    heading('Review Headscale changes','APPLY')
+    hs_details(wanted)
+    if wanted==old:
+        note('No changes made.')
+        return
+    if old and info['nodes'] and wanted['url']!=old['url']:
+        note('Existing devices keep the old address. Sign in again on each one after this change.',tone='gold')
+    hs_forward(wanted)
+    if actions('Apply',safe_default=True):hs_apply(run,wanted)
+    else:resume_menu()
 
-def initial_node():
-    return dict(state='NeedsLogin',hostname='unifi-gateway',incoming=False,subnets=[],exit_node=False,protected=True)
+
+def hs_user(run,users):
+    names=[user['name'] for user in users]
+    if names:
+        selected=choice('Who owns this device?',[*names,'New user'])
+        if selected<=len(names):return names[selected-1]
+    from gateway.hs_options import USER
+    def parse(raw):
+        if not re.fullmatch(USER,raw):
+            raise ValueError('Use 2 to 63 lowercase letters, digits, dots, hyphens or underscores. Start with a letter.')
+        if raw in names:raise ValueError('That user already exists.')
+        return raw
+    name=ask_valid('Name for the new user','',parse)
+    run('hs-user',name)
+    return name
+
+
+def hs_add(run):
+    info=run('hs-info')
+    if not info['settings'] or info['state']!='Running':
+        note('Set the public address first. Then add your devices.',tone='gold')
+        return
+    url=info['settings']['url']
+    user=hs_user(run,info['users'])
+    mode=choice('How will the device join?',['One-time key · computers and servers','Browser code · phones and tablets'])
+    next_page()
+    heading('Add a device for '+user,'HEADSCALE')
+    if mode==1:
+        key=run('hs-key',user)
+        note('Install Tailscale on the device. Then run this command there.')
+        command(f"tailscale up --login-server {key['url']} --auth-key {key['key']}")
+        note('The key adds one device and expires in one hour. It appears only once.',tone='gold')
+        return
+    note('In the Tailscale app, choose to sign in with a custom control server or alternate server.')
+    detail('Server',url,'accent')
+    note('The browser then shows a code that starts with hskey-authreq-.')
+    def parse(raw):
+        found=re.search(r'hskey-authreq-[A-Za-z0-9_-]{10,80}',raw)
+        if not found:raise ValueError('Copy the full code that starts with hskey-authreq-.')
+        return found[0]
+    run('hs-register',user,ask_valid('Code','',parse))
+    note('Device approved.',tone='green')
+
+
+def hs_pick(run,title,keep=lambda node:True):
+    nodes=[node for node in run('hs-info')['nodes'] if keep(node)]
+    if not nodes:return
+    selected=choice(title,[node_label(node) for node in nodes]+['Back'])
+    if selected<=len(nodes):return nodes[selected-1]
+    resume_menu()
+    return False
+
+
+def hs_routes(run):
+    node=hs_pick(run,'Routes · Choose a device',route_choices)
+    if node is None:
+        note('No device offers a network or an exit node.')
+        note('On a Linux device run tailscale set --advertise-routes=192.168.1.0/24 or --advertise-exit-node.',tone='muted')
+        return
+    if not node:return
+    routes=route_choices(node)
+    chosen={route for route in routes if approved(node,route)}
+    before=set(chosen)
+    focus=1
+    while True:
+        next_page()
+        labels=[('[x] ' if route in chosen else '[ ] ')+route_label(route) for route in routes]
+        focus=choice('Routes · '+node['name'],labels+['Save','Back'],focus)
+        if focus<=len(routes):chosen.symmetric_difference_update([routes[focus-1]])
+        else:break
+    if focus==len(routes)+2 or chosen==before:
+        note('No changes made.')
+        return
+    wanted=[value for route in routes if route in chosen for value in (EXIT_ROUTES if route=='exit' else [route])]
+    run('hs-routes',str(node['id']),*(part for value in wanted for part in ('--route',value)))
+    note('Every device in this VPN can use the approved routes.',tone='gold')
+
+
+def hs_remove(run):
+    node=hs_pick(run,'Remove · Choose a device')
+    if node is None:note('No devices yet.')
+    if not node:return
+    heading('Remove '+node['name']+'?',danger=True)
+    note('It loses access now. Add it again to restore its access.',tone='gold')
+    if actions('Remove',danger=True):run('hs-remove',str(node['id']))
+    else:resume_menu()
+
+
+def hs_off(run):
+    heading('Turn off public access?',danger=True)
+    note('Devices keep their current connections for a while but cannot sign in or find new peers.',tone='gold')
+    note('Users, devices and keys stay on the gateway. Remove the port forward yourself.')
+    if actions('Turn off',danger=True):run('hs-off')
+    else:resume_menu()
+
+
+def hs_menu(act,run,facts,host):
+    try:
+        if act=='hs-info':return hs_summary(run('hs-info'))
+        if act=='hs-setup':return hs_change(run,facts,host)
+        {'hs-add':hs_add,'hs-routes':hs_routes,'hs-remove':hs_remove,'hs-off':hs_off}[act](run)
+    except (ValueError,OSError,sp.SubprocessError) as exc:
+        hs_error(exc)
 
 
 def vendor_updates(apps,registry=None):
-    return bool({'adguard','tailscale'}.intersection((registry or REGISTRY).members(apps)))
+    return bool({'adguard','headscale'}.intersection((registry or REGISTRY).members(apps)))
 
 
 @dataclass
@@ -1364,49 +1329,29 @@ class AdGuardStep:
 
 
 @dataclass
-class TailscaleStep:
-    link_name: str = ''
-    advanced: dict | None = None
+class HeadscaleStep:
+    settings: dict | None = None
 
     @classmethod
     def collect(cls,apps,facts,host,registry):
-        initial=initial_node()
-        if selector.reserved_rows and facts.gateway_python:
-            proposal=sharing_options(facts,initial,installing=True)
-            if proposal is None:return None
-            if not proposal:return cls()
-            return cls(proposal['hostname'],proposal)
-        note('Press Enter and approve the link for '+initial['hostname']+' when setup finishes.',tone='muted')
-        labels=['Leave unlinked','Link after setup · no shared networks']
-        if facts.gateway_python:labels.append('Advanced options · name, networks and exit node')
-        mode=choice('Connect your account?',labels,default=2)
-        if mode==1:return cls()
-        if mode==2:return cls(initial['hostname'])
-        app_heading(apps,'tailscale',advanced=True,registry=registry)
-        proposal=ts_proposal(facts,host,initial,True)
-        if proposal is not None:return cls(proposal['hostname'],proposal)
+        if not facts.gateway_python:
+            raise ValueError('Headscale requires Python 3.9 or later on the gateway')
+        note('Host your own control server for the official Tailscale clients.')
+        note('You need a domain name and TCP 443 on a public IPv4 address, or your own reverse proxy.',tone='muted')
+        if choice('Public address',['Later · install without public access','Set it up now'])==1:return cls()
+        app_heading(apps,'headscale',registry=registry)
+        return cls(hs_settings(facts,host))
 
     def show(self):
-        if not self.link_name:
-            note('Install without linking an account.')
+        if not self.settings:
+            note('Install without a public address. You can set it up later in the Headscale menu.')
             return
-        detail('Link after setup',self.link_name)
-        if self.advanced:
-            detail('Incoming connections','yes' if self.advanced['incoming'] else 'no')
-            detail('Networks',', '.join(self.advanced['subnets']) or 'none')
-            detail('Exit node' if selector.reserved_rows else 'Internet access','yes' if self.advanced['exit_node'] else 'no')
-            if self.advanced['subnets'] or self.advanced['exit_node']:
-                note('Sharing enables incoming connections. Auto-approved routes can go live at sign-in.',tone='gold')
-                if self.advanced['exit_node']:
-                    note('Authorized devices can use your public IP for internet access.',tone='gold')
-        else:
-            note('No incoming connections, shared networks or exit node.',tone='muted')
+        hs_details(self.settings)
+        hs_forward(self.settings)
 
-    def link(self,run,facts):
-        if self.advanced:
-            apply_ts_proposal(run,facts,self.advanced,True)
-        else:
-            ts_login(run,self.link_name)
+    def finish(self,run):
+        if self.settings:hs_apply(run,self.settings)
+        else:note('Open Headscale → Set public address when you are ready.',tone='muted')
 
 
 @dataclass
@@ -1742,7 +1687,7 @@ def stopliga_menu(act,ssh,facts,host):
 
 
 
-STEPS={'adguard':AdGuardStep,'tailscale':TailscaleStep,'movistar':MovistarStep,'stopliga':StopLigaStep}
+STEPS={'adguard':AdGuardStep,'headscale':HeadscaleStep,'movistar':MovistarStep,'stopliga':StopLigaStep}
 
 
 @dataclass
@@ -1765,14 +1710,6 @@ class Setup:
     def scopes(self):
         return self.steps['adguard'].scopes if 'adguard' in self.steps else []
 
-    @property
-    def link_name(self):
-        return self.steps['tailscale'].link_name if 'tailscale' in self.steps else ''
-
-    @property
-    def advanced(self):
-        return self.steps['tailscale'].advanced if 'tailscale' in self.steps else None
-
     def summary(self, *, updates=True, preview=False, ssh=None):
         next_page()
         heading('Review your selection', 'PREVIEW' if preview else 'BEFORE INSTALLATION')
@@ -1782,9 +1719,6 @@ class Setup:
             if key=='adguard' and not preview:show_dhcp(ssh,step.scopes,review=True)
         print()
         note('WAN, gateway DNS and DHCP stay unchanged.')
-        if 'tailscale' in self.steps and not preview:
-            note('Install downloads, verifies and installs Tailscale.'+
-                 (' Then open the private sign-in link.' if self.link_name else ''))
         if 'movistar' in self.steps:
             note('Install applies the selected VLANs, routes and firewall rules, including after a reboot.',tone='gold')
         if 'stopliga' in self.steps:
@@ -1794,10 +1728,10 @@ class Setup:
         if preview:note('Preview only. Nothing will be downloaded or installed.',tone='gold')
         return actions('Install')
 
-    def link(self, run, facts):
-        if not self.link_name:return
-        app_heading(self.apps,'tailscale',registry=self.registry)
-        self.steps['tailscale'].link(run,facts)
+    def finish_headscale(self, run):
+        next_page()
+        heading('Headscale','NEXT STEP')
+        self.steps['headscale'].finish(run)
 
 
 def configure(apps,facts,host,*,registry=REGISTRY,first_heading=False,ssh=None,sample=None):
@@ -1842,51 +1776,7 @@ def preview_setup(three=False):
     plan=configure(apps,demo,'10.73.0.1',registry=registry,sample=sample)
     if plan and plan.summary(preview=True):
         note('The gateway would apply these settings now.' if apps in NETWORK_APPS else 'On the gateway, downloads and checks would start now.')
-        if plan.link_name:note('Tailscale would ask you to approve a private link.')
     note('Preview complete. No changes were made.')
-
-
-def tailscale(run,facts,host,existing=False):
-    initial=initial_node()
-    if existing and not facts.ts_options:
-        print('Update the gateway installer and check Python 3 before configuring Tailscale.')
-        return
-    info=run('ts-info') if existing else initial
-    if existing and (not selector.reserved_rows or info['state']=='Stopped'):ts_summary(info)
-    if info['state']=='NeedsLogin':
-        if selector.reserved_rows and facts.gateway_python:
-            return ts_advanced(run,facts,host,initial,True)
-        choices=['Leave unlinked','Link now without advertising routes or allowing incoming connections']
-        if facts.gateway_python:choices.append('Link and choose advanced options')
-        else:print('Advanced options require Python 3.9 or later on the gateway.')
-        mode=choice('Tailscale',choices)
-        if mode==2:ts_login(run,node_name('unifi-gateway'))
-        elif mode==3:ts_advanced(run,facts,host,initial,True)
-        return
-    if info['state']=='Stopped':
-        if info['protected'] and yn('Resume Tailscale with these settings?'):
-            if info['exit_node'] or info['subnets']:
-                if not actions('Advertise',safe_default=True):return
-            run('ts-resume')
-        return
-    if info['state']!='Running':
-        if selector.reserved_rows:return approval_check(run,info)
-        print('Wait for the node to connect and check https://login.tailscale.com/admin/machines.')
-        return
-    if selector.reserved_rows:
-        next_page()
-        heading('Tailscale · '+info['hostname'])
-    mode=choice('Node settings',['Keep current settings','Change name, incoming connections, subnets or exit node',
-                                'Withdraw all routes and block incoming connections','Pause without unlinking this node',
-                                'Check account and route approvals'],destructive=(3,))
-    if mode==5:return approval_check(run,info)
-    if mode==4:
-        if actions('Pause',safe_default=True):run('ts-pause')
-    elif mode==3:
-        if actions('Remove',danger=True):run('routes')
-    elif mode==2:
-        if not info['protected']:raise ValueError('External node preferences require manual review.')
-        ts_advanced(run,facts,host,info,False)
 
 
 def available_apps(facts, registry=None):
@@ -1897,7 +1787,7 @@ def available_apps(facts, registry=None):
     installed = registry.members(facts.apps)
     choices = []
     for key in registry.keys:
-        if key in installed:
+        if key in installed or key in unavailable(facts.arch):
             continue
         try:
             registry.encode((*installed,key))
@@ -1933,11 +1823,14 @@ def adguard_actions(facts,can_activate):
     return items
 
 
-def tailscale_actions(facts,can_activate):
-    items=[]
-    if facts.ts_options:items.append(('View status and advertised routes','ts-info',''))
-    items.append(('Configure account, subnets and exit node','ts',''))
-    return items
+def headscale_actions(facts,can_activate):
+    if not facts.hs_options or not facts.gateway_python:return []
+    return [('View status and devices','hs-info',''),
+            ('Set public address','hs-setup',''),
+            ('Turn off public access','hs-off',''),
+            ('Add a device','hs-add',''),
+            ('Approve networks and exit nodes','hs-routes',''),
+            ('Remove a device','hs-remove','')]
 
 
 # Like STEPS, only dedicated network integrations need custom actions.
@@ -1966,7 +1859,7 @@ def stopliga_actions(facts,can_activate):
             ('Remove configuration','stopliga-clear','')]
 
 
-APP_ACTIONS={'adguard':adguard_actions,'tailscale':tailscale_actions,'movistar':movistar_actions,
+APP_ACTIONS={'adguard':adguard_actions,'headscale':headscale_actions,'movistar':movistar_actions,
              'stopliga':stopliga_actions}
 
 
@@ -1985,7 +1878,7 @@ def app_actions(key,facts,can_activate):
     if not items:
         items.append(('Status and diagnostics','status',''))
     if not facts.custom:
-        if facts.app_update and key in ('adguard','tailscale') and not facts.legacy_filter:
+        if facts.app_update and key in ('adguard','headscale') and not facts.legacy_filter:
             items.append(('Check for updates','app-update',key))
         if len(installed)==1:
             items.append(('Delete '+REGISTRY.labels[key]+' and the manager','purge','DELETE'))
@@ -2082,8 +1975,8 @@ def maintenance_choice(facts,offline,can_activate):
                       facts.movistar_mode,'Configured · starts automatically after a reboot.'))
         sections={}
         groups={'stopliga-clear':'Removal','movistar-clear':'Removal','dashboard':'Dashboard','panel-access':'Dashboard','edit-dns':'DNS filtering',
-                'activate':'DNS filtering','dns-off':'DNS filtering','ts-info':'Connection',
-                'ts':'Connection','app-update':'Updates','remove-app':'Removal',
+                'activate':'DNS filtering','dns-off':'DNS filtering','hs-info':'Server','hs-setup':'Server',
+                'hs-add':'Devices','hs-routes':'Devices','hs-remove':'Devices','hs-off':'Server','app-update':'Updates','remove-app':'Removal',
                 'purge':'Removal','uninstall':'Removal'}
         for i,(_,code,_) in enumerate(items,1):
             group=groups.get(code)
@@ -2092,7 +1985,7 @@ def maintenance_choice(facts,offline,can_activate):
         if sections:sections[len(labels)]=''
         default=next((i for i,item in enumerate(items,1) if item[1]==action),len(labels) if action else 1)
         destructive={i for i,(_,code,_) in enumerate(items,1)
-                     if code in ('purge','uninstall','removal','remove-app','dns-off','movistar-clear','stopliga-clear')}
+                     if code in ('purge','uninstall','removal','remove-app','dns-off','movistar-clear','stopliga-clear','hs-remove','hs-off')}
         if uninstall and action=='removal' and default<=len(items):
             # Canceling a confirmation returns to the list of removal options.
             index=default
@@ -2220,10 +2113,7 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
         detail('Access',panel_access.describe(policy))
         note('Sign in with your saved credentials.')
         return
-    if act=='ts-info':
-        ts_summary(run('ts-info'))
-        note(MACHINES,tone='accent')
-        return
+    if act.startswith('hs-'):return hs_menu(act,run,facts,host)
     if act=='local-info':
         service=REGISTRY.local[word]
         data=sp.check_output(ucg.transport(ssh,['cat','/data/ucg-fiber/apps/'+word+'.json']),timeout=10)
@@ -2255,7 +2145,7 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
         return
     if act in ('manager','app-update'):
         store=act=='manager'
-        if not store and (word not in ('adguard','tailscale') or word not in REGISTRY.members(facts.apps)):
+        if not store and (word not in ('adguard','headscale') or word not in REGISTRY.members(facts.apps)):
             raise ValueError('Reopen the catalog and select an installed app.')
         name='UniFi App Store' if store else REGISTRY.labels[word]
         heading(name,'UPDATES')
@@ -2305,10 +2195,6 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
             run('status')
             ensure_link(facts,run('doctor'))
         return
-    if act=='ts':
-        tailscale(run,facts,host,True)
-        ensure_link(facts,run('doctor'))
-        return
     if act in ('update','repair','rollback'):
         note('Services may restart. Use a local console and wait for the operation to finish.',tone='gold')
     if act=='remove-app':
@@ -2318,8 +2204,8 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
         note('Deletes its active data and disables rollback. Separate backups are kept.',tone='gold')
         if key=='stopliga':
             note('The store will restore an imported policy or delete its own StopLiga policy.')
-        if key in ('adguard','tailscale') and facts.legacy_filter:
-            note('Shared Tailscale DNS will stop. Check native DNS and remote access first.',tone='gold')
+        if key in ('adguard','headscale') and facts.legacy_filter:
+            note('Shared remote DNS will stop. Check native DNS and remote access first.',tone='gold')
         heading('Remove '+REGISTRY.labels[key]+'?',danger=True)
         if actions('Delete',danger=True):
             ucg.execute(ssh,'remove-app',(key,facts.apps))
@@ -2340,31 +2226,22 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
         return
     if act=='rollback':
         note('Rolling back also restores AdGuard settings from the previous backup.',tone='gold')
+        if REGISTRY.has(facts.apps,'headscale'):
+            note('If the Headscale version changes, its devices also return to that backup.',tone='gold')
     if act=='uninstall':
         note('All managed services will stop. Their settings and keys stay on the gateway.',tone='gold')
     if act in ('uninstall','rollback') and REGISTRY.has(facts.apps,'adguard'):
         note('Check that UniFi can resolve DNS before continuing.',tone='gold')
     if act=='update' and facts.legacy_filter:
-        # Only an explicit upgrade can retire an old opt-in redirect.
-        heading('Remove the old gateway DNS redirect and update?')
-        note('Remote clients using this gateway may switch to unfiltered UniFi DNS.',tone='gold')
-        note('Your Tailscale account DNS settings and local AdGuard networks stay unchanged.')
-        note('Removal is permanent even if the later update fails.')
-        if not actions('Remove and update',danger=True):return
-    elif word:
+        note('A legacy gateway DNS redirect is still installed. Nothing changed.',tone='gold')
+        note('Remove it with the original UniFi App Store first. Then update again.')
+        return
+    if word:
         heading(label+'?',danger=act=='uninstall')
         if not actions('Roll back' if act=='rollback' else word.title(),safe_default=act!='update',danger=act=='uninstall'):
             resume_menu()
             return
-    if act=='update' and facts.legacy_filter:
-        try:
-            run('update','--retire-legacy-filter')
-        except (ValueError,RuntimeError,sp.CalledProcessError) as exc:
-            if isinstance(exc,sp.CalledProcessError) and exc.returncode==255:raise
-            note('Update incomplete. Check the last message and open Status and diagnostics.',tone='error')
-            return
-    else:
-        run(act)
+    run(act)
     if act not in ('status','uninstall'):
         run('status')
         ensure_link(facts,run('doctor'))
@@ -2417,8 +2294,8 @@ def wizard(host,port,apps,ssh):
         heading('AdGuard Home','DASHBOARD CHECK')
         verify_https(ssh,host)
         if scopes:enable_dns(ssh,host,scopes,facts,lambda:run('doctor'))
-    if REGISTRY.has(apps,'tailscale'):
-        plan.link(run,facts)
+    if REGISTRY.has(apps,'headscale'):
+        plan.finish_headscale(run)
         ensure_link(facts,run('doctor'))
     if 'movistar' in plan.steps:plan.steps['movistar'].show()
     if 'stopliga' in plan.steps:plan.steps['stopliga'].finish(ssh)
@@ -2431,10 +2308,10 @@ def main(argv=None):
     if args:
         if args in (['--demo-wizard'],['--demo-wizard','3']):
             return menu_step(preview_setup,len(args)>1)
-        if args in (['--demo-menu'],['--demo-menu','adguard'],['--demo-menu','tailscale'],['--demo-menu','movistar'],['--demo-menu','stopliga']):
+        if args in (['--demo-menu'],['--demo-menu','adguard'],['--demo-menu','headscale'],['--demo-menu','movistar'],['--demo-menu','stopliga']):
             brand('PREVIEW',preview=True)
             profile=args[1] if len(args)>1 else 'both'
-            demo=ucg.Facts('arm64',{},set(),True,apps=profile,updates=True,ts_options=True,panel_access=True,can_add=True)
+            demo=ucg.Facts('arm64',{},set(),True,apps=profile,updates=True,hs_options=True,panel_access=True,can_add=True)
             demo.unified_updates=demo.manager_updates=True
             demo.manager_auto=demo.app_auto=True
             demo.remove_one=demo.app_update=True
@@ -2455,7 +2332,7 @@ def main(argv=None):
         if args in (['--demo'],['--demo','20']):
             return preview_catalog(len(args)>1)
         if args in (['--help'],['-h']):
-            print('Usage · setup.sh [--demo [20] | --demo-wizard [3] | --demo-panel | --demo-menu [adguard|tailscale|movistar|stopliga]]')
+            print('Usage · setup.sh [--demo [20] | --demo-wizard [3] | --demo-panel | --demo-menu [adguard|headscale|movistar|stopliga]]')
             print('Use --demo-wizard to try the full setup without installing anything.')
             print('Use --demo-menu to choose a maintenance action without running it.')
             print('Use --demo-panel to try dashboard access settings with sample devices and networks.')

@@ -23,7 +23,7 @@ def trial(profile, arch, directory, *, existing=None):
     with tarfile.open(archive) as bundle:
         bundle.extractall(base, filter='data')
     sp.run(['sha256sum', '-c', '--quiet', 'SHA256SUMS'], cwd=base, check=True)
-    for name, owner in (('AdGuardHome', 'adguard'), ('tailscaled', 'tailscale'), ('tailscale', 'tailscale')):
+    for name, owner in (('AdGuardHome', 'adguard'), ('headscale', 'headscale')):
         if (base / name).is_file() != (owner in selected):
             raise RuntimeError(f'{profile} · incorrect selection of {name}')
     # Only the namespace setup needs privileges. Drop them before starting any binary.
@@ -84,11 +84,11 @@ def trial(profile, arch, directory, *, existing=None):
         sp.run(['sudo','-n','unshare','--net','--pid','--fork','--kill-child','--mount-proc',
                 '/usr/bin/python3','-IB',str(ROOT/'ci/dns_recovery.py'),str(base),
                 str(os.getuid()),str(os.getgid())],check=True,timeout=60)
-    expected = ['loopback only', 'Test complete without registration or LAN rules']
+    expected = ['loopback only', 'Test complete without public access or LAN rules']
     if 'adguard' in selected:
         expected += ['DNS blocking verified over UDP and TCP', 'HTTP 401', 'Local DNS response 192.0.2.123 verified']
-    if 'tailscale' in selected:
-        expected.append('Tailscale · NeedsLogin')
+    if 'headscale' in selected:
+        expected.append('Headscale · NotConfigured')
     for line in expected:
         if line not in run.stdout:
             raise RuntimeError(f'{profile} · missing check for {line}')
@@ -100,13 +100,13 @@ if __name__ == '__main__':
     arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}[platform.machine()]
     with tempfile.TemporaryDirectory(prefix='uas-', dir='/tmp') as tmp:
         ucg.CACHE = Path(tmp) / 'cache'
-        for profile in ('adguard', 'tailscale', 'both'):
+        for profile in ('adguard', 'headscale', 'both'):
             print(f'::group::{profile} · {arch}', flush=True)
             try:
                 trial(profile, arch, Path(tmp))
             finally:
                 print('::endgroup::', flush=True)
-        for old,new in (('adguard','tailscale'),('tailscale','adguard')):
+        for old,new in (('adguard','headscale'),('headscale','adguard')):
             print(f'::group::{old} → {new} · {arch}',flush=True)
             try:
                 trial(new,arch,Path(tmp),existing=old)

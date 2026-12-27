@@ -39,10 +39,12 @@ class Assistant(unittest.TestCase):
         for item in ["--extra-lan","172.22.9.33/27","--four-lists","--upstream","10.77.1.5"]:
             self.assertIn(item,actions[1])
 
-    def test_tailscale_controls(self):
-        actions=self.menu(["5","1","lab-gateway","5","4","10.77.0.0/23","1","5","5","1"])
-        self.assertEqual([x[4:] for x in actions],[["login","--hostname","lab-gateway"],
-            ["routes","--allow-incoming","--subnet","10.77.0.0/23","--exit-node"],["routes"]])
+    def test_headscale_controls(self):
+        actions=self.menu(["5","1","5","2","https://vpn.example.com","","1","5","3","ana","5","4","ana",
+                           "5","5","ana","hskey-authreq-x","5","6","1","5","6","2"])
+        self.assertEqual([x[4:] for x in actions],[["hs-info"],
+            ["hs-options","--url","https://vpn.example.com","--address","10.77.0.1"],["hs-user","ana"],["hs-key","ana"],
+            ["hs-register","ana","hskey-authreq-x"],["hs-off"]])
 
     def test_reject_maintenance_changes(self):
         self.assertEqual(self.menu(["8","no","10","cancel","11","no"]),[])

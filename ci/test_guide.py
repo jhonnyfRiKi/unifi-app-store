@@ -42,7 +42,7 @@ class PublicGuide(unittest.TestCase):
 
     def test_first_command(self):
         version = ci.pack.version(ci.pack.collect(ci.ROOT)[1])
-        url = f'https://raw.githubusercontent.com/jcastro/unifi-app-store/v{version}/install.sh'
+        url = f'https://raw.githubusercontent.com/jhonnyfRiKi/unifi-app-store/v{version}/install.sh'
         expected = ("( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' "
                     f'--max-time 60 {url}) && bash -c "$installer" )')
         for guide in ('README.md', 'docs/installation.md'):

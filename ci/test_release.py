@@ -9,26 +9,33 @@ import zipfile
 import verify as ci
 
 
-def entry(version):
-    return f'## [{version}]({ci.notes.REPO}/releases/tag/v{version}) · 2026-12-22\n\nTest changes.\n'
+def entry(version, repo=None):
+    # Versions before 1.8.0 link to the original project.
+    repo = repo or (ci.notes.REPO if tuple(map(int,version.split('.'))) >= (1,8,0) else ci.notes.UPSTREAM)
+    return f'## [{version}]({repo}/releases/tag/v{version}) · 2026-12-22\n\nTest changes.\n'
 
 
 class History(unittest.TestCase):
     def test_numeric_order(self):
-        self.assertEqual(ci.history(entry('1.4.10')+entry('1.4.9'),'1.4.10','v1.4.10'),
+        self.assertEqual(ci.history(entry('1.8.10')+entry('1.8.9'),'1.8.10','v1.8.10'),
                          'Test changes.')
 
+    def test_each_release_links_to_its_own_project(self):
+        self.assertEqual(ci.history(entry('1.8.0')+entry('1.7.10'),'1.8.0'),'Test changes.')
+        for log in (entry('1.8.0',ci.notes.UPSTREAM),entry('1.8.0')+entry('1.7.10',ci.notes.REPO)):
+            with self.assertRaises(ValueError):ci.history(log,'1.8.0')
+
     def test_missing_duplicate_unordered_empty_or_invalid(self):
-        text = entry('1.4.11')
-        for log in ('', text+text, text+entry('1.4.12'),entry('1.4.10'),text.replace('Test changes.',''),
-                    text.replace('v1.4.11','v1.4.10'),text.replace('12-22','02-30')):
+        text = entry('1.8.11')
+        for log in ('', text+text, text+entry('1.8.12'),entry('1.8.10'),text.replace('Test changes.',''),
+                    text.replace('v1.8.11','v1.8.10'),text.replace('12-22','02-30')):
             with self.subTest(log=log), self.assertRaises(ValueError):
-                ci.history(log,'1.4.11')
+                ci.history(log,'1.8.11')
 
     def test_wrong_tag(self):
-        for tag in ('latest','v1.4.10','1.4.11','v1.4.11-test'):
+        for tag in ('latest','v1.8.10','1.8.11','v1.8.11-test'):
             with self.subTest(tag=tag),self.assertRaises(ValueError):
-                ci.history(entry('1.4.11'),'1.4.11',tag)
+                ci.history(entry('1.8.11'),'1.8.11',tag)
 
 
 class Published(unittest.TestCase):
@@ -36,9 +43,9 @@ class Published(unittest.TestCase):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.directory=Path(tmp.name)
-        self.name='UniFi-App-Store-1.4.11'
-        self.files={'ucg.py':b'VERSION = "1.4.11"\n','README.md':b'guide'}
-        self.source=(self.name,'1.4.11',self.files,entry('1.4.11'))
+        self.name='UniFi-App-Store-1.8.11'
+        self.files={'ucg.py':b'VERSION = "1.8.11"\n','README.md':b'guide'}
+        self.source=(self.name,'1.8.11',self.files,entry('1.8.11'))
         self.path=self.directory/(self.name+'.zip')
         self.write_zip(list(self.files.items()))
         self.body=ci.check_assets(self.directory,self.source)
@@ -73,14 +80,14 @@ class Published(unittest.TestCase):
 
     def fixture(self):
         data=[self.path.read_bytes(),self.path.with_suffix('.zip.sha256').read_bytes()]
-        meta={'tag_name':'v1.4.11','draft':False,'prerelease':False,'body':self.body,'assets':[
+        meta={'tag_name':'v1.8.11','draft':False,'prerelease':False,'body':self.body,'assets':[
             {'id':i,'state':'uploaded','size':len(data[i]),'digest':'sha256:'+ci.pack.digest(data[i]),
              'name':self.name+ext} for i,ext in enumerate(('.zip','.zip.sha256'))]}
         def api(path,binary):
             if binary:
                 self.assertIn(path,('/releases/assets/0','/releases/assets/1'))
                 return data[int(path[-1])]
-            self.assertEqual(path,'/releases/tags/v1.4.11')
+            self.assertEqual(path,'/releases/tags/v1.8.11')
             return json.dumps(meta).encode()
         return meta,api
 
@@ -88,11 +95,11 @@ class Published(unittest.TestCase):
         meta,api=self.fixture()
         with tempfile.TemporaryDirectory() as output:
             target=Path(output)
-            text=ci.download('v1.4.11',self.name,target,api)
+            text=ci.download('v1.8.11',self.name,target,api)
             self.assertEqual(ci.check_assets(target,self.source,text),meta['body'])
 
     def test_bad_metadata_or_attachment(self):
-        for change in (lambda m:m.update(draft=True),lambda m:m.update(tag_name='v1.4.10'),
+        for change in (lambda m:m.update(draft=True),lambda m:m.update(tag_name='v1.8.10'),
                        lambda m:m.update(prerelease=True),lambda m:m.pop('prerelease'),
                        lambda m:m.update(body=None),lambda m:m['assets'].pop(),
                        lambda m:m['assets'].append(m['assets'][1]),
@@ -102,4 +109,4 @@ class Published(unittest.TestCase):
             meta,api=self.fixture()
             change(meta)
             with tempfile.TemporaryDirectory() as output,self.assertRaises(ValueError):
-                ci.download('v1.4.11',self.name,Path(output),api)
+                ci.download('v1.8.11',self.name,Path(output),api)

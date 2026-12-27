@@ -1,15 +1,11 @@
-"""Test Tailscale and the shared listener without using an account."""
-import contextlib
-import io
-import ipaddress as ip
+"""Test the shared DNS listener and its rules."""
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock,call,patch
-import wizard as w
+from unittest.mock import call,patch
 import ucg
-from gateway import lan,ts_options as ts
+from gateway import lan
 
 HOST='10.24.0.1'
 def facts():
@@ -19,7 +15,7 @@ UCG_NETWORK=11.1.61
 UCG_EXISTS=1
 UCG_BUSY=53
 UCG_APPS=both
-UCG_TS_OPTIONS=1
+UCG_HS_OPTIONS=1
 UCG_LAN=br0 10.24.0.1/23
 UCG_LAN=br4 172.30.0.17/28
 UCG_ZONE=br0 UBIOS_LAN_LOCAL_USER
@@ -27,215 +23,6 @@ UCG_ZONE=br4 UBIOS_GUEST_LOCAL_USER
 UCG_LINK=yes yes route dns
 UCG_PEER=10.24.0.2
 """)
-
-def current(**kwargs):
-    before=dict(state='Running',hostname='gateway',incoming=False,subnets=[],exit_node=False,protected=True)
-    return dict(before,**kwargs)
-
-def prefs(**kwargs):
-    safe=dict(Hostname='gateway',ShieldsUp=True,CorpDNS=False,RouteAll=False,RunSSH=False,NetfilterMode=0,
-              AdvertiseRoutes=None,Persist={'unrelated':'EXCLUDED'})
-    return dict(safe,**kwargs)
-
-class Settings(unittest.TestCase):
-    def setUp(self):
-        c=contextlib.redirect_stdout(io.StringIO())
-        c.__enter__()
-        self.addCleanup(c.__exit__,None,None,None)
-    def test_only_safe_fields(self):
-        data=ts.public('Running',prefs())
-        self.assertEqual(data,current())
-        self.assertNotIn('EXCLUDED',json.dumps(data))
-        self.assertEqual(ts.public('Running',prefs(CorpDNS=True)),data)
-        for k in ('RouteAll','RunSSH','NetfilterMode','ExitNodeID','ExitNodeIP'):
-            self.assertFalse(ts.public('Running',prefs(**{k:True}))['protected'])
-    def test_exit_and_subnets(self):
-        data=ts.public('Running',prefs(ShieldsUp=False,AdvertiseRoutes=['::/0','0.0.0.0/0','10.25.0.0/24']))
-        self.assertEqual(data,current(exit_node=True,subnets=['10.25.0.0/24'],incoming=True))
-        for items in [['::/0'],['0.0.0.0/0'],['::/0','0.0.0.0/0','::/0'],
-                      ['10.2.0.0/15'],['1.1.1.1/32'],['10.2.0.0/16','10.2.0.0/17']]:
-            with self.assertRaises(ValueError):ts.public('Running',prefs(AdvertiseRoutes=items))
-    def test_subnet_order_never_triggers_a_write_or_rollback(self):
-        routes=['10.22.0.0/24','10.23.0.0/24']
-        old=current(incoming=True,subnets=routes)
-        other=dict(old,subnets=routes[::-1])
-        with patch.object(ts,'connected') as connected,patch.object(ts,'ts') as command:
-            with patch.object(ts,'info',return_value=old):
-                ts.change('ts-options',','.join(other['subnets']),'false','true','gateway')
-                connected.assert_called_once()
-                command.assert_not_called()
-            command.side_effect=ValueError('not sent')
-            with patch.object(ts,'info',side_effect=[old,other]),self.assertRaisesRegex(ValueError,'verified'):
-                ts.change('ts-options',','.join(routes),'true','true','gateway')
-            command.assert_called_once()
-        self.assertFalse(ts.matches(dict(old,subnets=routes[:1]*2),old))
-    def test_malformed_primary_routes_never_confirm_approval(self):
-        for routes in ('10.22.0.0/24',{},False,[{}]):
-            status={'BackendState':'Running','Self':{'Online':True,'PrimaryRoutes':routes}}
-            for operation in (ts.report,ts.check):
-                with patch.object(ts,'local_status',return_value=status),patch.object(
-                        ts,'ts',return_value=json.dumps(prefs(AdvertiseRoutes=['10.22.0.0/24']))), \
-                        self.assertRaisesRegex(ValueError,'primary route'):
-                    operation()
-    def test_malformed_prefs(self):
-        for val in [prefs(ShieldsUp=1),prefs(Hostname='bad\nvalue'),prefs(AdvertiseRoutes='all'),
-                    prefs(AdvertiseRoutes={}),{},None]:
-            with self.assertRaises(ValueError):ts.public('Running',val)
-        for val in ('null','[]','{"Self":"bad"}'):
-            with patch.object(ts,'ts',return_value=val),self.assertRaises(ValueError):
-                ts.info()
-    def test_static_protections(self):
-        for exit_node in (True,False):
-            for routes in ([],['10.25.0.0/24']):
-                items=ts.args_for('new',routes,exit_node,True)
-                for flag in ts.PROTECTED:self.assertIn(flag,items)
-                self.assertIn('--shields-up=false',items)
-                self.assertIn('--advertise-exit-node='+str(exit_node).lower(),items)
-                if exit_node or routes:
-                    with self.assertRaises(ValueError):ts.args_for('new',routes,exit_node,False)
-    def test_connected_only(self):
-        nets=ts.checked_networks(['10.24.0.0/23'])
-        record='br0 10.24.0.1/23\n'
-        rule='-A UBIOS_INPUT_USER_HOOK -i br0 -m comment --comment remark -j UBIOS_LAN_LOCAL_USER\n'
-        with patch.object(ts,'run',side_effect=[record,rule]):ts.connected(nets)
-        for inventory,policy in [(record,rule*2),(record*2,rule),(record+'br0 10.3.0.1/24\n',rule),
-                                 (record,rule.replace('_LAN','_WAN')),('',rule)]:
-            with patch.object(ts,'run',side_effect=[inventory,policy]),self.assertRaises(ValueError):
-                ts.connected(nets)
-    def test_no_route_on_simple_choice(self):
-        run=Mock()
-        with patch('builtins.input',side_effect=['2','edge']):
-            w.tailscale(run,facts(),HOST)
-        run.assert_called_once_with('login','--hostname','edge')
-    def test_multi_selection(self):
-        run=Mock()
-        with patch('builtins.input',side_effect=['3','edge','2','2','2,1','2','1']):
-            w.tailscale(run,facts(),HOST)
-        self.assertEqual(run.call_args_list,[call('login','--hostname','edge'),
-            call('ts-options','--hostname','edge','--allow-incoming','--exit-node','--subnet','172.30.0.16/28','--subnet','10.24.0.0/23')])
-    def test_exit_only_and_no_route(self):
-        for flag,confirm,extra in [('1','1',[]),('2','1',['--exit-node'])]:
-            run=Mock()
-            with patch('builtins.input',side_effect=['3','edge','2','1',flag,confirm]):
-                w.tailscale(run,facts(),HOST)
-            run.assert_called_with('ts-options','--hostname','edge','--allow-incoming',*extra)
-    def test_proposed_node_is_not_shown_as_connected(self):
-        run=Mock()
-        output=io.StringIO()
-        with contextlib.redirect_stdout(output), patch('builtins.input',side_effect=['3','edge','2','2','1','2','NO']):
-            w.tailscale(run,facts(),HOST)
-        text=output.getvalue()
-        self.assertIn('settings unconfirmed · edge',text)
-        self.assertIn('approve the Tailscale link',text)
-        self.assertNotIn('Tailscale · connected',text)
-        run.assert_not_called()
-
-    def test_existing_state_is_distinct_from_edited_options(self):
-        run=Mock(return_value=current())
-        output=io.StringIO()
-        with contextlib.redirect_stdout(output), patch('builtins.input',side_effect=['2','new','1','NO']):
-            w.tailscale(run,facts(),HOST,True)
-        text=output.getvalue()
-        self.assertIn('Tailscale · connected · gateway',text)
-        self.assertIn('settings unconfirmed · new',text)
-        self.assertNotIn('connected · new',text)
-        self.assertNotIn('approve the Tailscale link',text)
-        run.assert_called_once_with('ts-info')
-
-    def test_cancel_before_login(self):
-        run=Mock()
-        with patch('builtins.input',side_effect=['3','edge','2','2','1','2','NO']):
-            w.tailscale(run,facts(),HOST)
-        run.assert_not_called()
-    def test_confirm_new_name_only(self):
-        run=Mock(return_value=current())
-        with patch('builtins.input',side_effect=['2','edge','1','1']):
-            w.tailscale(run,facts(),HOST,True)
-        self.assertEqual(run.call_args_list,[call('ts-info'),call('ts-options','--hostname','edge')])
-    def test_old_routes_need_confirmation(self):
-        run=Mock(return_value=current(incoming=True,subnets=['10.24.0.0/23']))
-        with patch('builtins.input',side_effect=['2','','1','']):
-            w.tailscale(run,facts(),HOST,True)
-        run.assert_called_once_with('ts-info')
-    def test_select_different_lan(self):
-        nets=w.networks(facts(),HOST)
-        self.assertEqual(w.share_selection('2',nets),['172.30.0.16/28'])
-        for text in ['-1','1,1','1,0','1;2','3','1,']:
-            with self.assertRaises(ValueError):w.share_selection(text,nets)
-    def test_cmd_explicit(self):
-        with patch.object(ucg,'execute') as go:
-            ucg.main(['ts-options','--hostname','main','--allow-incoming'])
-            self.assertEqual(go.call_args.args[2],['','false','true','main'])
-            go.reset_mock()
-            for flags in [['--exit-node'],['--subnet','10.24.0.0/23'],['--hostname','bad;name']]:
-                with self.assertRaises(ValueError):ucg.main(['ts-options',*flags])
-            go.assert_not_called()
-    def test_pause_resume(self):
-        with patch.object(ts,'info',return_value=current()) as info,patch.object(ts,'wait') as wait,patch.object(ts,'ts') as go:
-            ts.change('ts-pause')
-            go.assert_called_once_with('down')
-            wait.assert_called_once_with({'state':'Stopped'})
-            info.return_value=current(state='Stopped')
-            ts.change('ts-resume')
-            up_call=go.call_args_list[-2].args
-            self.assertEqual(up_call,('up',))
-            go.assert_called_with('set','--auto-update=false')
-            wait.assert_called_with(current())
-    def test_failed_resume_undoes_partial_connection(self):
-        with patch.object(ts,'info',return_value=current(state='Stopped')),patch.object(ts,'wait') as wait,\
-                patch.object(ts,'ts',side_effect=['',ValueError('set'), '']) as go:
-            with self.assertRaisesRegex(ValueError,'remains paused'):ts.change('ts-resume')
-            go.assert_called_with('down')
-            wait.assert_called_once_with({'state':'Stopped'})
-    def test_no_relogin_on_change(self):
-        with patch.object(ts,'info',return_value=current()),patch.object(ts,'wait') as wait,patch.object(ts,'ts') as go:
-            ts.change('ts-options','','false','true','')
-            self.assertEqual(go.call_args.args[0],'set')
-            wait.assert_called_once_with(current(incoming=True))
-    def test_timed_out_change_restores_previous_preferences(self):
-        timeout=ts.sp.TimeoutExpired('set',12)
-        with patch.object(ts,'info',side_effect=[current(),current(incoming=True)]), \
-                patch.object(ts,'wait') as wait,patch.object(ts,'ts',side_effect=[timeout,'']) as go:
-            with self.assertRaisesRegex(ValueError,'restored'):
-                ts.change('ts-options','','false','true','')
-            self.assertEqual(go.call_count,2)
-            self.assertIn('--shields-up=true',go.call_args.args)
-            wait.assert_called_once_with(current())
-    def test_rejected_change_does_not_pause_an_unchanged_node(self):
-        with patch.object(ts,'info',return_value=current()),patch.object(ts,'ts',side_effect=ValueError) as go:
-            with self.assertRaisesRegex(ValueError,'Previous settings verified'):
-                ts.change('ts-options','','false','true','')
-            self.assertEqual(go.call_count,1)
-    def test_recover_if_not_confirmed(self):
-        with patch.object(ts,'info',return_value=current()),patch.object(ts,'wait',side_effect=[ValueError(),None]),patch.object(ts,'ts') as go:
-            with self.assertRaisesRegex(ValueError,'restored'):ts.change('ts-options','','false','true','')
-            self.assertEqual(go.call_count,2)
-            self.assertIn('--shields-up=true',go.call_args.args)
-    def test_pause_when_restore_fails(self):
-        with patch.object(ts,'info',return_value=current()),patch.object(ts,'wait',side_effect=[ValueError(),ValueError(),None]) as wait,patch.object(ts,'ts') as go:
-            with self.assertRaisesRegex(ValueError,'paused'):ts.change('ts-options','','false','true','')
-            go.assert_called_with('down')
-            wait.assert_called_with({'state':'Stopped'})
-    def test_no_pause_claim_if_tailscale_did_not_confirm(self):
-        with patch.object(ts,'info',return_value=current()),patch.object(ts,'wait',side_effect=ValueError()),patch.object(ts,'ts') as go:
-            with self.assertRaisesRegex(ValueError,'Check the node manually'):
-                ts.change('ts-options','','false','true','edge')
-            go.assert_called_with('down')
-    def test_never_set_if_disconnected(self):
-        for old in [current(protected=False),current(state='NeedsLogin'),current(state='Stopped')]:
-            with patch.object(ts,'info',return_value=old),patch.object(ts,'ts') as go:
-                with self.assertRaises(ValueError):ts.change('ts-options','','true','true','edge')
-                go.assert_not_called()
-    def test_login_sanitized(self):
-        unknown=dict(current(),extra='unexpected')
-        with patch.object(ucg.sp,'check_output',return_value=json.dumps(unknown)):
-            with self.assertRaises(ValueError):ucg.execute(['ssh'],'ts-info')
-    def test_skip_archived_adoption(self):
-        before=facts()
-        before.ts_options=False
-        run=Mock()
-        w.tailscale(run,before,HOST,True)
-        run.assert_not_called()
 
 class DNSRateReport(unittest.TestCase):
     def test_reject_duplicate_after_large_unrelated_section(self):
@@ -585,68 +372,5 @@ class SharedDNS(unittest.TestCase):
         probe.assert_not_called()
 
 
-
-class GuidedTailscale(unittest.TestCase):
-    def options(self,*keys):
-        with patch.object(w.selector,'reserved_rows',4),patch.object(w.selector,'keyboard',return_value=contextlib.nullcontext(1)), \
-             patch.object(w.selector,'read_command',side_effect=keys),contextlib.redirect_stdout(io.StringIO()) as out:
-            result=w.sharing_options(facts(),w.initial_node(),installing=True)
-        return result,out.getvalue()
-
-    def test_defaults_unlinked_and_cancel(self):
-        default,text=self.options('TAB','')
-        self.assertEqual(default,w.initial_node())
-        self.assertIn('Continue',text)
-        self.assertEqual(self.options('','TAB','')[0],{})
-        self.assertIn('Share 10.24.0.0/23',text)
-        self.assertIn('Share 172.30.0.16/28',text)
-        self.assertEqual(self.options('SPACE','TAB','')[0],{})
-        self.assertIsNone(self.options('q')[0])
-        self.assertIsNone(self.options('DOWN','SPACE','ESC')[0])
-
-    def test_lan_and_exit_require_incoming(self):
-        picked,text=self.options('DOWN','SPACE','DOWN','DOWN','SPACE','DOWN','SPACE','TAB','')
-        self.assertEqual(picked['subnets'],['10.24.0.0/23'])
-        self.assertTrue(picked['exit_node'] and picked['incoming'])
-        self.assertIn('Turn off LAN sharing',text)
-        self.assertIn('internet through this router',text)
-
-    def test_pending_link_never_applies_routes(self):
-        run=Mock(side_effect=[None,current(state='NeedsMachineAuth')])
-        with patch.object(w.selector,'reserved_rows',4),patch('builtins.input',side_effect=['1','2']),contextlib.redirect_stdout(io.StringIO()):
-            w.apply_ts_proposal(run,facts(),current(incoming=True,exit_node=True),True)
-        self.assertEqual(run.call_args_list,[call('login','--hostname','gateway'),call('ts-info')])
-
-    def test_approval_then_recheck(self):
-        desired=current(incoming=True,exit_node=True,subnets=['10.24.0.0/23'])
-        pending=dict(online=True,settings=desired,primary=[],exit_ready=False)
-        ready=dict(pending,primary=desired['subnets'],exit_ready=True)
-        run=Mock(side_effect=[None,current(),None,pending,ready])
-        with patch.object(w.selector,'reserved_rows',4),patch('builtins.input',side_effect=['1','1']),contextlib.redirect_stdout(io.StringIO()) as out:
-            w.apply_ts_proposal(run,facts(),desired,True)
-        self.assertEqual([c.args[0] for c in run.call_args_list],['login','ts-info','ts-options','ts-check','ts-check'])
-        for value in ('Edit route settings','Use as exit node','active · primary','available'):
-            self.assertIn(value,out.getvalue())
-
-    def test_no_false_success_offline(self):
-        desired=current(exit_node=True,incoming=True)
-        run=Mock(return_value=dict(online=False,settings=desired,primary=[],exit_ready=True))
-        with patch('builtins.input',return_value='q'),contextlib.redirect_stdout(io.StringIO()) as out:
-            w.approval_check(run,desired)
-        self.assertNotIn('available',out.getvalue())
-        self.assertIn('connection unconfirmed',out.getvalue())
-
-    def test_minimal_snapshot(self):
-        info={'BackendState':'Running','Self':{'Online':True,'PrimaryRoutes':['10.24.0.0/23','172.30.0.16/28']},'Peer':{'hidden':1}}
-        with patch.object(ts,'ts',side_effect=[json.dumps(info),json.dumps(prefs(AdvertiseRoutes=['10.24.0.0/23']))]):
-            state=ts.check()
-        self.assertEqual(state['primary'],['10.24.0.0/23'])
-        self.assertNotIn('hidden',json.dumps(state))
-        self.assertNotIn('EXCLUDED',json.dumps(state))
-        with patch.object(ucg.sp,'check_output',return_value=json.dumps(state)):
-            self.assertEqual(ucg.execute([],'ts-check'),state)
-        state['online']='yes'
-        with patch.object(ucg.sp,'check_output',return_value=json.dumps(state)),self.assertRaises(ValueError):
-            ucg.execute([],'ts-check')
 
 if __name__=='__main__':unittest.main()

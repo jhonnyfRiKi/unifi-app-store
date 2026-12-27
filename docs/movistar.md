@@ -66,7 +66,7 @@ An isolated ARM64 Linux guest used two virtual Ethernet ports connected only to 
 - TV and phone stayed active through DHCP renewals beyond the old five-minute limit. Both returned after a virtual gateway reboot.
 - The gateway menu applied, cleared and reconfigured the services. After **Remove configuration**, a second reboot left both services off and the app available.
 - All six installation orders passed in an offline ARM64 Linux guest with simulated UniFi interfaces. Adding and removing an app preserved the other services and their settings.
-- AdGuard Home and Tailscale each passed an update and rollback with the other services running. The Tailscale node remained unlinked.
+- In the original project, AdGuard Home and Tailscale each passed an update and rollback with the other services running. The Tailscale node remained unlinked.
 - Partial setup failures, forced termination and removal restored the original policy and firewall rules in the lab.
 
 Still unverified on hardware: Movistar channel authorization and replay, real SIP registration and audio, UniFi's improxy implementation, Site Manager, firmware changes and reprovisioning.

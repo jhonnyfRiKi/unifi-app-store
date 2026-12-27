@@ -34,7 +34,7 @@ class Compatibility(unittest.TestCase):
     def test_platform_match(self):
         for arch in compat.PLATFORMS:
             self.assertEqual(compat.Facts.parse(REPORT.replace("arm64", arch)).arch, arch)
-            self.assertEqual(len(compat.artifacts(arch)), 2)
+            self.assertEqual(len(compat.artifacts(arch)), 1 if arch == 'arm' else 2)
             for url, digest, entries in compat.artifacts(arch).values():
                 self.assertRegex(digest, r"^[0-9a-f]{64}$")
                 self.assertTrue(url.startswith("https://"))
@@ -106,10 +106,6 @@ class Compatibility(unittest.TestCase):
                    dict(upstreams=["http://yourdomain.com"]),dict(upstreams=["127.0.0.1"])):
             with self.assertRaises(ValueError):
                 ucg.config("hash",a,**kw)
-
-    def test_no_overlapping_announcements(self):
-        with self.assertRaises(ValueError):
-            compat.advertised(["10.2.0.0/16", "10.2.1.0/24"])
 
     def test_plan_never_writes(self):
         with patch.object(ucg,"execute",return_value=compat.Facts.parse(REPORT)) as remote, \

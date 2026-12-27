@@ -134,19 +134,19 @@ D=$PWD/data
 C=$D/current
 UNITS=$PWD/units
 ARCH=arm64
-mkdir -p "$D/rel.old" "$D/agh" "$D/ts" "$D/apps" "$UNITS" ui local
+mkdir -p "$D/rel.old" "$D/agh" "$D/hs" "$D/apps" "$UNITS" ui local
 ln -s rel.old "$C"
 echo "$SIG" > "$D/owner"
 echo "$SIG" > manage
 touch "$D/enabled" "$D/lan.json" "$D/panel.conf" "$D/apps/stopliga.json"
 echo original > "$D/agh/AdGuardHome.yaml"
 echo arm64 > architecture
-echo adguard+stopliga+tailscale > components
+echo adguard+headscale+stopliga > components
 touch on-boot versions updates.py updates.service open abrir local/stopliga.{service,py}
 touch ucg-helper AdGuardHome adguard.service dns.service panel.service panel.socket lan.py
-touch tailscale tailscaled tailscale.service ts_options.py
+touch headscale headscale.service hs_options.py derp.map
 echo new > SHA256SUMS
-cp -R components manage ui versions updates.py ucg-helper AdGuardHome tailscale tailscaled lan.py local "$C/"
+cp -R components manage ui versions updates.py ucg-helper AdGuardHome headscale lan.py local "$C/"
 echo previous > "$C/SHA256SUMS"
 load_apps "$C"
 preflight(){ :; }
@@ -154,7 +154,7 @@ check_local(){ :; }
 check_addresses(){ :; }
 check_legacy_filter(){ :; }
 install_menu_link(){ :; }
-state(){ echo NeedsLogin; }
+state(){ echo NotConfigured; }
 connectivity(){ echo 'UCG_LINK=yes yes routes dns'; }
 systemctl(){ echo "$*" >>events; }
 restore_units(){ echo "start $APPS" >>events; }
@@ -169,7 +169,7 @@ python3(){
     if [[ ${3:-} == restart-scope ]]; then echo "$PLAN"; fi
 }
 check(){
-    [[ $APPS == adguard+stopliga+tailscale ]] || die 'Incomplete health check'
+    [[ $APPS == adguard+headscale+stopliga ]] || die 'Incomplete health check'
     if [[ ${FAIL_SWITCH:-no} == yes && $(readlink "$C") != rel.old ]]; then
         echo rejected >>events
         die 'Invalid candidate'
@@ -194,16 +194,16 @@ fi
             return (Path(tmp)/'events').read_text().splitlines()
 
     def test_scoped_update_and_rollback_preserve_the_live_panel_and_configuration(self):
-        for plan in ('@none','stopliga','tailscale'):
+        for plan in ('@none','stopliga','headscale'):
             with self.subTest(plan=plan):
                 events=self.run_manager('PLAN='+plan+'\n'+r'''
-if [[ $PLAN == tailscale ]]; then echo changed > tailscale; echo changed > tailscaled; fi
+if [[ $PLAN == headscale ]]; then echo changed > headscale; fi
 deploy update
 [[ "$C/ucg-helper" -ef "$D/rel.old/ucg-helper" ]]
 [[ "$C/AdGuardHome" -ef "$D/rel.old/AdGuardHome" ]]
 [[ ! "$C/versions" -ef "$D/rel.old/versions" ]]
-for name in tailscale tailscaled; do
-    if [[ $PLAN == tailscale ]]; then
+for name in headscale; do
+    if [[ $PLAN == headscale ]]; then
         [[ ! "$C/$name" -ef "$D/rel.old/$name" ]]
     else
         [[ "$C/$name" -ef "$D/rel.old/$name" ]]
@@ -214,7 +214,7 @@ restore_previous
 [[ $(readlink "$C") == rel.old && ! -e $D/previous-restarts ]]
 [[ $(cat "$D/agh/AdGuardHome.yaml") == edited ]]
 ''')
-                changed={'stopliga':'ucgf-app-stopliga.service','tailscale':'ucgf-tailscale.service'}
+                changed={'stopliga':'ucgf-app-stopliga.service','headscale':'ucgf-headscale.service'}
                 stops=[e for e in events if e.startswith('stop ')]
                 self.assertEqual(stops,[] if plan=='@none' else ['stop '+changed[plan]]*2)
                 self.assertFalse(any('clear' in event for event in events))
@@ -248,12 +248,12 @@ restore_previous
 
     def test_script_change_reuses_identical_binary_even_if_daemon_restarts(self):
         self.run_manager(r'''
-PLAN=tailscale
-echo changed > tailscale
+PLAN=headscale
+echo changed > headscale
 deploy update
-[[ "$C/tailscaled" -ef "$D/rel.old/tailscaled" ]]
-[[ ! "$C/tailscale" -ef "$D/rel.old/tailscale" ]]
-[[ $(cat "$C/tailscale") == changed && ! -s "$D/rel.old/tailscale" ]]
+[[ "$C/AdGuardHome" -ef "$D/rel.old/AdGuardHome" ]]
+[[ ! "$C/headscale" -ef "$D/rel.old/headscale" ]]
+[[ $(cat "$C/headscale") == changed && ! -s "$D/rel.old/headscale" ]]
 ''')
 
     def test_binary_copy_fallback_does_not_replace_a_staged_file(self):
@@ -261,12 +261,12 @@ deploy update
 echo checked > events
 mkdir stage
 ln(){ return 1; }
-echo candidate > tailscale
-stage_binary tailscale yes stage
-[[ $(cat stage/tailscale) == candidate && ! stage/tailscale -ef "$C/tailscale" ]]
-echo different > tailscale
-if (stage_binary tailscale yes stage); then exit 1; fi
-[[ $(cat stage/tailscale) == candidate ]]
+echo candidate > headscale
+stage_binary headscale yes stage
+[[ $(cat stage/headscale) == candidate && ! stage/headscale -ef "$C/headscale" ]]
+echo different > headscale
+if (stage_binary headscale yes stage); then exit 1; fi
+[[ $(cat stage/headscale) == candidate ]]
 ''')
 
     def test_staging_failure_leaves_every_unit_running(self):

@@ -129,12 +129,6 @@ class Profile(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ucg.source(addr.network.broadcast_address,addr)
 
-    def test_shell_metacharacters(self):
-        for text in ("abc;exit","hello world","a" * 64,"-abc","abc-","host\nid"):
-            with patch.object(ucg,"execute") as remote,self.assertRaises(ValueError):
-                ucg.main(["login","--hostname="+text])
-            remote.assert_not_called()
-
     def test_purge_does_not_depend_on_incomplete_release(self):
         with patch.object(ucg.sp,"run") as run:
             ucg.main(["purge","--confirm","DELETE"])

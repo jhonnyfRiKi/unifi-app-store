@@ -147,7 +147,7 @@ class StoreUpdates(unittest.TestCase):
                 self.assertNotIn(':automatic',wizard.store_actions(facts,False))
 
     def test_disabled_or_mixed_flags_do_not_contact_providers(self):
-        (self.base/'components').write_text('adguard+movistar+stopliga+tailscale')
+        (self.base/'components').write_text('adguard+headscale+movistar+stopliga')
         for flags in [('manager-auto',),('autoupdate',),('manager-auto','autoupdate')]:
             for flag in flags:(self.root/flag).unlink()
             with self.subTest(flags=flags),patch.object(up,'get') as fetch:

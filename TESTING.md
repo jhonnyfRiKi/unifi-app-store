@@ -4,20 +4,33 @@
 
 Check [compatibility](COMPATIBILITY.md), back up UniFi and keep local access to the gateway. Follow the [quick start](README.md#quick-start) for **one app**.
 
-- **AdGuard Home** — Type **a**, press **Enter** and choose **Test on this computer only**. Limit dashboard access to that device. Open the HTTPS dashboard and [run both DNS checks](https://github.com/jcastro/unifi-app-store/blob/main/docs/installation.md#check-dns-before-changing-dhcp) from that computer. Expect `0.0.0.0` for `dns-healthcheck.test` and a normal address for `example.org`. Leave DHCP unchanged.
-- **Tailscale** — Leave subnets and the exit node off. Sign in, choose **Check connection** and [check the device in Machines](https://github.com/jcastro/unifi-app-store/blob/main/docs/tailscale.md#check-approvals).
+- **AdGuard Home** — Type **a**, press **Enter** and choose **Test on this computer only**. Limit dashboard access to that device. Open the HTTPS dashboard and [run both DNS checks](https://github.com/jhonnyfRiKi/unifi-app-store/blob/main/docs/installation.md#check-dns-before-changing-dhcp) from that computer. Expect `0.0.0.0` for `dns-healthcheck.test` and a normal address for `example.org`. Leave DHCP unchanged.
+- **Headscale** — Set the public address and choose **Check public address**. Open the address followed by `/health` from mobile data. Then [add one device](https://github.com/jhonnyfRiKi/unifi-app-store/blob/main/docs/headscale.md#add-a-device).
 - **Movistar Triple VLAN** — On a spare line, verify the VLAN 6 port before choosing TV or phone. [Check real service and removal](docs/movistar.md).
 - **StopLiga** — Select one test device and an existing VPN. Use **Sync now** and compare the reported state with the UniFi policy table. With no active blocks, a new installation should have no route.
 
-Confirm that [Site Manager](https://unifi.ui.com/) shows the gateway online. If you already have a restart planned, repeat the checks afterward. See [Recovery](https://github.com/jcastro/unifi-app-store/blob/main/docs/recovery.md#restore-an-installation) if an app stays offline.
+Confirm that [Site Manager](https://unifi.ui.com/) shows the gateway online. If you already have a restart planned, repeat the checks afterward. See [Recovery](https://github.com/jhonnyfRiKi/unifi-app-store/blob/main/docs/recovery.md#restore-an-installation) if an app stays offline.
 
-**[Share your results](https://github.com/jcastro/unifi-app-store/issues/new?template=gateway-test.yml)** even if everything worked or setup stopped at the compatibility check. Reports are public. Omit credentials, login links, IP addresses, device names, screenshots and raw logs.
+**[Share your results](https://github.com/jhonnyfRiKi/unifi-app-store/issues/new?template=gateway-test.yml)** even if everything worked or setup stopped at the compatibility check. Reports are public. Omit credentials, login links, IP addresses, device names, screenshots and raw logs.
 
 ## Checking an upgrade
 
 Compare the same settings, routes and selected networks before and after the upgrade. Check DNS over UDP and TCP from a client throughout the change. Verify that StopLiga still uses the selected VPN. When measuring resource use, compare equal time windows under similar traffic and record filter refreshes separately.
 
+## Headscale
+
+**Not tested on UniFi hardware.** Headscale 0.29.9 passed these checks on x86-64 Linux with the official binary.
+
+- The server started without a public address, with AdGuard Home and on its own, in both installation orders. The tests used isolated network namespaces and an unprivileged user.
+- Two real Tailscale 1.94.1 clients joined through a local HTTPS proxy, one with a one-time key and one with a browser code. A reused key was rejected. Both nodes reached each other.
+- Route and exit node approval, device removal and turning off public access gave the expected result.
+- With automatic certificates enabled, the server accepted its configuration and opened the TLS port.
+
+Still untested: a real gateway, ARM64 hardware, a certificate issued by Let's Encrypt, UniFi port forwards and firewall zones, traffic through an exit node, reboots and a Headscale version upgrade.
+
 ## Gateway results
+
+The [original project](https://github.com/jcastro/unifi-app-store) recorded these results with its Tailscale app, which this fork replaces.
 
 ### UniFi Express 7 results
 
@@ -40,7 +53,7 @@ On December 23, 2026, one UCG Fiber running UniFi OS 6.0.19 and Network 11.1.61 
 | Tailscale 1.106.6 | The gateway kept its identity and advertised subnet. A client downloaded data through its IPv4 exit node. |
 | UniFi | Local access returned and Site Manager showed the gateway online. |
 
-This run covered one reboot on the same firmware. A physical firmware upgrade, long-term stability and IPv6 exit traffic remain unverified. If a firmware upgrade removes every startup entry, [run Repair locally](https://github.com/jcastro/unifi-app-store/blob/main/docs/recovery.md#after-a-restart-or-firmware-upgrade).
+This run covered one reboot on the same firmware. A physical firmware upgrade, long-term stability and IPv6 exit traffic remain unverified. If a firmware upgrade removes every startup entry, [run Repair locally](https://github.com/jhonnyfRiKi/unifi-app-store/blob/main/docs/recovery.md#after-a-restart-or-firmware-upgrade).
 
 On Network 11.1.65, a local build running StopLiga 0.1.1 completed a live feed sync with AdGuard and Tailscale installed. An earlier controlled test sent traffic from one client to one reported address through a real UniFi VPN. A second address kept its original route. Removing the policy restored normal routing. A real mass blocking event remains untested.
 
@@ -76,7 +89,7 @@ The build also runs the test suite from the extracted ZIP. An existing ZIP for t
 
 ## What GitHub tests
 
-[Installer checks](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml) run on Linux ARM64 for pushes, pull requests, tags, releases and manual runs. Python 3.9 checks minimum compatibility. Python 3.12 also runs the service tests. The package and publishing jobs use ARM64.
+[Installer checks](https://github.com/jhonnyfRiKi/unifi-app-store/actions/workflows/checks.yml) run on Linux ARM64 for pushes, pull requests, tags, releases and manual runs. Python 3.9 checks minimum compatibility. Python 3.12 also runs the service tests. The package and publishing jobs use ARM64.
 
 | Area | Coverage |
 | --- | --- |
@@ -85,8 +98,8 @@ The build also runs the test suite from the extracted ZIP. An existing ZIP for t
 | Wizard | One app per run, default and advanced choices, multi-input rejection, cancellation, terminal sizes and interrupted input. |
 | Install another app | All six installation orders in the ARM64 lab, saved data, update preferences, duplicate choices, conflicting files and recovery after a failed switch or interrupted installation. Filesystem tests simulate systemd and gateway connectivity. |
 | DHCP DNS check | Read-only access, tagged IPv4 pools, manual and mixed DNS, missing or external DHCP, non-default gateway IPs, single-device mode, SSH and repeat checks. |
-| Independent apps | Per-app menus and service files, DNS preferences on startup, route changes, resume and rollback, plus cancellation and upgrade checks for legacy redirects. |
-| Linux ARM64 | Verified app binaries on loopback in disposable network and process namespaces, both separately and together. DNS blocking, a positive UDP/TCP response and an unauthenticated Tailscale node. |
+| Independent apps | Per-app menus and service files, DNS preferences on startup, public address changes and rollback, plus refusal of legacy redirects and Tailscale installations. |
+| Linux ARM64 | Verified app binaries on loopback in disposable network and process namespaces, both separately and together. DNS blocking, a positive UDP/TCP response and a Headscale server without a public address. |
 | Dashboard | Real HTTPS helper with authorized and excluded clients on three isolated networks. Tests cover reordered sockets, missing listeners, permission failures and a launcher that exits early. |
 | Extensibility | Sample service, stable app numbers, isolated settings and removal, restricted permissions, saved configuration, restart and invalid data. |
 | Distribution | Quick start commands, incomplete downloads, links, screenshots, release metadata, ZIP contents, permissions, checksum and published assets. |

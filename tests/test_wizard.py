@@ -91,30 +91,30 @@ class Wizard(unittest.TestCase):
             w.wizard(HOST,'22','adguard',['ssh'])
         self.assertEqual([x.args[0][6] for x in cli.call_args_list],['doctor','plan'])
 
-    def test_no_adguard_credentials_for_tailscale(self):
+    def test_no_adguard_credentials_for_headscale(self):
         with patch.object(ucg,'execute',return_value=facts()),patch.object(ucg,'package') as pack, \
              patch.object(ucg,'upload'),patch.object(ucg,'credentials') as password:
-            ucg.main(['--host',HOST,'--apps','tailscale','install'])
+            ucg.main(['--host',HOST,'--apps','headscale','install'])
             password.assert_not_called()
             self.assertIsNone(pack.call_args.args[1])
-            self.assertEqual(pack.call_args.kwargs['apps'],'tailscale')
+            self.assertEqual(pack.call_args.kwargs['apps'],'headscale')
             self.assertFalse(pack.call_args.kwargs['seed'])
 
-    def test_tailscale_flow_no_panel_or_dns(self):
+    def test_headscale_flow_no_panel_or_dns(self):
         with patch.object(ucg,'main',return_value=facts()) as cli,patch('builtins.input',side_effect=['','1']), \
             patch.object(w,'wizard_status') as status, \
             patch.object(w,'verify_https') as panel,patch.object(w,'enable_dns') as dns_on:
-            w.wizard(HOST,'2222','tailscale',['ssh'])
+            w.wizard(HOST,'2222','headscale',['ssh'])
         status.assert_called_once_with(['ssh'],preparing=True)
         panel.assert_not_called()
         dns_on.assert_not_called()
         acts=[x.args[0][6:] for x in cli.call_args_list]
-        self.assertIn(['login','--hostname','unifi-gateway'],acts)
+        self.assertIn(['install'],acts)
         self.assertIn(['trial'],acts)
         self.assertIn(['install'],acts)
         self.assertNotIn(['updates-on'],acts)
         self.assertNotIn(['manager-on'],acts)
-        self.assertNotIn(['routes'],acts)
+        self.assertFalse([a for a in acts if a[0].startswith('hs-')])
 
     def test_update_preserves_installed_selection(self):
         before=facts(BASE.replace('EXISTS=0','EXISTS=1').replace('APPS=both','APPS=adguard'))
@@ -129,15 +129,16 @@ class Wizard(unittest.TestCase):
             send.assert_not_called()
 
     def test_only_requested_binaries(self):
-        for arch in ucg.PLATFORMS:
-            for apps,names in [('tailscale',{'tailscale','tailscaled'}),('adguard',{'AdGuardHome'}),
-                               ('both',{'tailscale','tailscaled','AdGuardHome'})]:
+        with self.assertRaisesRegex(ValueError,'32-bit'):ucg.fetch('arm','headscale')
+        for arch in ('arm64','amd64'):
+            for apps,names in [('headscale',{'headscale'}),('adguard',{'AdGuardHome'}),
+                               ('both',{'headscale','AdGuardHome'})]:
                 got={x for _,_,m in ucg.selected_sources(arch,apps).values() for x in m}
                 self.assertEqual(got,names)
 
     def test_invalid_args_before_ssh(self):
         with patch.object(ucg,'execute') as ssh:
-            for args in [['--apps','tailscale','install','--four-lists'],
+            for args in [['--apps','headscale','install','--four-lists'],
                          ['lan-on','--scope','10.7.0.1/24=10.7.2.33'],
                          ['lan-on','--scope','10.7.0.1/24=10.7.0.1'],
                          ['lan-on','--scope','10.7.0.1/24=10.7.0.8','--scope','10.7.0.1/25=10.7.0.7']]:
@@ -217,9 +218,9 @@ class DNSPolicy(unittest.TestCase):
             self.assertEqual(probe.call_args_list,[call('127.0.0.1',1054,False),call('127.0.0.1',1054,True)])
 
     def test_unknown_boot_version_skips_services(self):
-        for name in ('adguard','tailscale','dns'):
+        for name in ('adguard','headscale','dns'):
             unit=(ucg.GATEWAY/(name+'.service')).read_text()
-            prefix='+' if name in ('adguard','tailscale') else ''
+            prefix='+' if name in ('adguard','headscale') else ''
             self.assertIn('ExecCondition='+prefix+'/data/ucg-fiber/current/manage startup '+name,unit)
             self.assertNotIn('ExecStart=+',unit)
             if prefix:
@@ -249,29 +250,28 @@ class GuidedSetup(unittest.TestCase):
         p=self.prepare('both',['',''])
         self.assertEqual(p.scopes,['10.30.0.1/23=10.30.0.0/23','172.21.9.33/27=172.21.9.32/27'])
         self.assertEqual(p.options[2:4],['--panel-from','local'])
-        self.assertEqual(p.link_name,'unifi-gateway')
-        self.assertIsNone(p.advanced)
+        self.assertIsNone(p.steps['headscale'].settings)
         text=self.out.getvalue()
         self.assertRegex(text,r'AdGuard Home +App 1 of 2')
-        self.assertRegex(text,r'Tailscale +App 2 of 2')
-        self.assertLess(text.index('AdGuard Home'),text.index('Tailscale'))
-        for extra in ('Allow incoming','Share any','Network numbers','E1, E2'):
+        self.assertRegex(text,r'Headscale +App 2 of 2')
+        self.assertLess(text.index('AdGuard Home'),text.index('Headscale'))
+        for extra in ('Local TCP port','Domain for device names','E1, E2'):
             self.assertNotIn(extra,text)
         run=Mock()
-        p.link(run,facts())
-        run.assert_called_once_with('login','--hostname','unifi-gateway')
+        p.finish_headscale(run)
+        run.assert_not_called()
 
     def test_dns_subset_does_not_restrict_panel(self):
         p=self.prepare('adguard',['2'])
         self.assertEqual(p.scopes,['172.21.9.33/27=172.21.9.32/27'])
         self.assertEqual(p.options,['--lan','10.30.0.1/23','--panel-from','local','--extra-lan','172.21.9.33/27','--dns-from','172.21.9.32/27'])
         self.assertIn('App setup',self.out.getvalue())
-        self.assertNotIn('Tailscale',self.out.getvalue())
+        self.assertNotIn('Headscale',self.out.getvalue())
 
-    def test_only_tailscale_can_stay_unlinked(self):
-        p=self.prepare('tailscale',['1'])
+    def test_headscale_can_stay_private(self):
+        p=self.prepare('headscale',['1'])
         run=Mock()
-        p.link(run,facts())
+        p.finish_headscale(run)
         run.assert_not_called()
         self.assertEqual((p.options,p.scopes),([],[]))
         self.assertIn('App setup',self.out.getvalue())
@@ -296,25 +296,26 @@ class GuidedSetup(unittest.TestCase):
         p=self.prepare('adguard',['2','1',''],f)
         self.assertEqual(p.scopes,['10.30.0.1/15=10.30.1.34/32'])
 
-    def test_advanced_proposal_is_inert_until_accepted(self):
-        p=self.prepare('both',['','3','router-test','2','2','1','2','1'])
-        run=Mock()
+    def test_public_address_is_inert_until_accepted(self):
+        p=self.prepare('both',['','2','1','vpn.example.com','2','','me@example.com',''])
+        run=Mock(return_value=True)
         with patch('builtins.input',return_value=''):
             self.assertFalse(p.summary())
-        self.assertIn('10.30.0.0/23',self.out.getvalue())
-        self.assertIn('Internet access · yes',self.out.getvalue())
+        self.assertIn('WAN TCP 443 → 172.21.9.33 TCP 10443',self.out.getvalue())
+        run.assert_not_called()
         with patch('builtins.input',return_value='1'):
             self.assertTrue(p.summary())
-        p.link(run,facts())
+            p.finish_headscale(run)
         self.assertEqual(run.call_args_list,[
-            call('login','--hostname','router-test'),
-            call('ts-options','--hostname','router-test','--allow-incoming','--exit-node','--subnet','10.30.0.0/23')])
+            call('hs-options','--url','https://vpn.example.com','--mode','acme','--address','172.21.9.33',
+                 '--port','10443','--domain','tailnet.internal','--email','me@example.com'),call('hs-check')])
+        self.assertIn('valid certificate',self.out.getvalue())
 
-    def test_cancel_advanced_aborts_before_trial(self):
+    def test_cancel_public_address_aborts_before_trial(self):
         with patch.object(ucg,'main',return_value=facts()) as go, \
-             patch('builtins.input',side_effect=['','3','','2','1','2','']):
+             patch('builtins.input',side_effect=['','2','','vpn.example.com','','','','','']):
             w.wizard(HOST,'22','both',['ssh'])
-        self.assertEqual([x.args[0][-1] for x in go.call_args_list],['doctor'])
+        self.assertEqual([x.args[0][6] for x in go.call_args_list],['doctor','plan'])
 
     def test_blank_does_not_confirm_installation(self):
         with patch.object(ucg,'main',return_value=facts()) as go, \
@@ -325,12 +326,12 @@ class GuidedSetup(unittest.TestCase):
     def test_preview_has_no_external_effects(self):
         for keys in (['1','','1'],['2','','1'],['1,2','q'],
                      ['1','3','3','1,2','1,E3','1'],
-                     ['2','3','','2','2','1','2','1','1']):
+                     ['2','2','2','https://vpn.example.com','','','10.73.0.9','','1']):
             with self.subTest(keys=keys),patch('builtins.input',side_effect=keys), \
                  patch.object(w,'session') as ssh,patch.object(ucg,'main') as run, \
-                 patch.object(w,'ts_login') as login,patch.object(ucg,'execute') as execute:
+                 patch.object(ucg,'execute') as execute:
                 w.main(['--demo-wizard'])
-                for action in (ssh,run,login,execute):action.assert_not_called()
+                for action in (ssh,run,execute):action.assert_not_called()
         self.assertEqual(self.out.getvalue().count('Preview complete'),5)
         self.assertNotIn('Password ·',self.out.getvalue())
 

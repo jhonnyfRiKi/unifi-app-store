@@ -35,10 +35,13 @@ def history(text, version, tag=''):
     require(headers, 'Missing version in CHANGELOG.md')
     last = None
     for header in headers:
-        match = re.fullmatch(r'\[('+NUMBER+r')\]\('+re.escape(notes.REPO)+
+        # Releases before 1.8.0 were published by the original project.
+        match = re.fullmatch(r'\[('+NUMBER+r')\]\((?:'+re.escape(notes.REPO)+'|'+re.escape(notes.UPSTREAM)+r')'+
                              r'/releases/tag/v\1\) · (\d{4}-\d\d-\d\d)', header)
         require(match, 'Check the tag, link and date in CHANGELOG.md')
         number = tuple(map(int, match[1].split('.')))
+        require(header.startswith(f'[{match[1]}]({notes.REPO if number >= (1, 8, 0) else notes.UPSTREAM}/'),
+                'Check the tag, link and date in CHANGELOG.md')
         date.fromisoformat(match[2])
         require(last is None or number < last, 'Duplicate or out-of-order versions in CHANGELOG.md')
         if last is None:

@@ -4,9 +4,9 @@
 set -euo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-version=1.7.10
+version=1.8.0
 root="UniFi-App-Store-$version"
-base="https://github.com/jcastro/unifi-app-store/releases/download/v$version"
+base="https://github.com/jhonnyfRiKi/unifi-app-store/releases/download/v$version"
 [[ $EUID = 0 && -d /data && -d /run/systemd/system ]] || { echo 'Open the gateway console as an administrator.' >&2; exit 1; }
 [[ -t 0 && -t 1 ]] || { echo 'Paste this line in an interactive gateway terminal.' >&2; exit 1; }
 for tool in curl python3 sha256sum ubnt-device-info; do command -v "$tool" >/dev/null || { echo "Missing $tool on the gateway." >&2; exit 1; }; done

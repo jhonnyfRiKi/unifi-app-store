@@ -38,17 +38,27 @@ The low-level `install` action enables daily stable software updates for the sto
 
 The wizard also handles checks and DNS activation. Use `lan-preview` before `lan-on`. For example, preview a single device with `python3 ucg.py --host 192.168.1.1 lan-preview 192.168.1.1/24=192.168.1.20/32`. The source must already be allowed by AdGuard. Use `--shared-listener` only if a shared listener already covers the intended sources.
 
-## Tailscale and maintenance
+## Headscale and maintenance
 
 ```sh
 python3 ucg.py --host 192.168.1.1 status
-python3 ucg.py --host 192.168.1.1 ts-info
+python3 ucg.py --host 192.168.1.1 hs-info
 python3 ucg.py --host 192.168.1.1 updates-check
 ```
 
-Use the [Tailscale guide](https://github.com/jcastro/unifi-app-store/blob/main/docs/tailscale.md) before advertising a network. Run `python3 ucg.py routes --help` for explicit route options. Route changes replace previous advertisements.
+Read the [Headscale guide](https://github.com/jhonnyfRiKi/unifi-app-store/blob/main/docs/headscale.md) before opening a port. These commands do the same as the menu.
 
-For a new app alongside an installation use **Install** in the [menu](https://github.com/jcastro/unifi-app-store/blob/main/docs/maintenance.md). The advanced `add` action accepts one missing app with an explicit `--apps` value. The manager must match the installed version. The `both` profile remains available to automation and recovery for existing deployments.
+```sh
+python3 ucg.py --host 192.168.1.1 hs-options --url https://vpn.example.com --address 192.168.1.1
+python3 ucg.py --host 192.168.1.1 hs-check
+python3 ucg.py --host 192.168.1.1 hs-user ana
+python3 ucg.py --host 192.168.1.1 hs-key ana
+python3 ucg.py --host 192.168.1.1 hs-routes 1 --route 192.168.7.0/24
+```
+
+`hs-key` prints a one-time key. Keep it out of logs. `hs-routes` replaces the approved routes of that device. `hs-register`, `hs-remove` and `hs-off` cover browser codes, device removal and turning off public access. Run `python3 ucg.py hs-options --help` for the reverse proxy, port, email and device domain options.
+
+For a new app alongside an installation use **Install** in the [menu](https://github.com/jhonnyfRiKi/unifi-app-store/blob/main/docs/maintenance.md). The advanced `add` action accepts one missing app with an explicit `--apps` value. The manager must match the installed version. The `both` profile remains available to automation and recovery for existing deployments.
 
 ## Add an app
 

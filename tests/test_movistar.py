@@ -70,7 +70,7 @@ class Setup(unittest.TestCase):
             w.menu_step(w.configure,'movistar',site,'',ssh=['ssh'])
 
     def test_back_on_a_supported_network_returns_without_a_second_prompt(self):
-        site=ucg.Facts('arm64',{'10.73.0.1/24':['br0']},set(),True,apps='tailscale')
+        site=ucg.Facts('arm64',{'10.73.0.1/24':['br0']},set(),True,apps='headscale')
         with w.navigation(),patch.object(w,'choice',return_value=4),redirect_stdout(StringIO()), \
                 patch.object(w,'continue_menu') as back:
             self.assertIsNone(w.configure('movistar',site,'',sample=STATE))
@@ -103,9 +103,9 @@ class Setup(unittest.TestCase):
 
     def test_all_subsets_and_separate_settings(self):
         registry=ucg.REGISTRY
-        self.assertEqual(registry.members('both'),('adguard','tailscale'))
+        self.assertEqual(registry.members('both'),('adguard','headscale'))
         for size in (1,2,3):
-            for ids in itertools.combinations(('adguard','tailscale','movistar'),size):
+            for ids in itertools.combinations(('adguard','headscale','movistar'),size):
                 profile=registry.encode(ids)
                 self.assertEqual(set(registry.members(profile)),set(ids))
                 expected=set(ids)-{'movistar'}
@@ -209,7 +209,7 @@ class Setup(unittest.TestCase):
                 files=updates.inventory(d)
                 self.assertIn('local/movistar.service',files)
                 self.assertIn('local/movistar.py',files)
-                self.assertFalse(set(files)&{'AdGuardHome','ucg-helper','tailscale','tailscaled'})
+                self.assertFalse(set(files)&{'AdGuardHome','ucg-helper','headscale'})
                 self.assertEqual((d/'init-movistar.json').exists(),not update)
                 service=(d/'local/movistar.service').read_text()
                 self.assertIn(' serve\n',service)
@@ -361,11 +361,11 @@ class Lifecycle(unittest.TestCase):
             if name.startswith('local/'):continue
             (both/name).parent.mkdir(exist_ok=True,parents=True)
             shutil.copyfile(extra/name,both/name)
-        (both/'versions').write_text('UniFi Gateway '+ucg.VERSION+' · arm64 · AdGuard Home v1.0.3 · Tailscale 1.106.6\n')
+        (both/'versions').write_text('UniFi Gateway '+ucg.VERSION+' · arm64 · AdGuard Home v1.0.3 · Headscale 1.106.6\n')
         (both/'components').write_text('both\n')
-        for f in ('AdGuardHome','ucg-helper','tailscale','tailscaled'):(both/f).write_text('unchanged '+f)
+        for f in ('AdGuardHome','ucg-helper','headscale'):(both/f).write_text('unchanged '+f)
         updates.refresh_manifest(both,sorted(str(p.relative_to(both)) for p in both.rglob('*') if p.is_file()))
-        self.assertEqual(updates.extend(both,extra,merged),'adguard+movistar+tailscale')
+        self.assertEqual(updates.extend(both,extra,merged),'adguard+headscale+movistar')
         updates.without_app(merged,'movistar',restored)
         self.assertEqual(updates.verified_entries(both),updates.verified_entries(restored))
         self.assertFalse((restored/'local/movistar.service').exists())
@@ -513,7 +513,7 @@ class Lifecycle(unittest.TestCase):
 
     def test_network_app_uses_same_setting_and_schedule(self):
         (self.folder/'current').mkdir()
-        (self.folder/'current/components').write_text('movistar+tailscale\n')
+        (self.folder/'current/components').write_text('headscale+movistar\n')
         (self.folder/'manager-auto').touch()
         with patch.object(updates,'D',self.folder):
             self.assertEqual(updates.next_delay(),900)

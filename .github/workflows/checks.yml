@@ -44,7 +44,7 @@ jobs:
       - name: Movistar · firewall, routing refresh and cleanup in an isolated network
         if: "!cancelled() && matrix.python != '3.9'"
         run: sudo -n unshare --net --pid --fork --mount-proc /usr/bin/python3 -IB ci/movistar_network.py
-      - name: AdGuard and Tailscale · individually and together, offline without accounts
+      - name: AdGuard and Headscale · individually and together, offline without accounts
         if: "!cancelled() && matrix.python != '3.9'"
         run: python3 -IB ci/services.py
       - name: Third app · permissions, restart and recovery
